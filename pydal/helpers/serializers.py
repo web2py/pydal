@@ -27,6 +27,10 @@ class Serializers:
     """
 
     _custom_: ClassVar[Dict[str, Callable[[Any], Any]]] = {}
+    #: Extra keyword arguments for ``json.dumps`` in :meth:`json`, e.g.
+    #: ``{"ensure_ascii": False}`` to write non-ASCII text as is instead of
+    #: ``\\uXXXX`` escapes. Empty by default: the output is unchanged.
+    json_options: ClassVar[Dict[str, Any]] = {}
 
     def _json_parse(self, o: Any) -> Any:
         """
@@ -71,8 +75,14 @@ class Serializers:
         raise NotImplementedError("No " + str(name) + " serializer available.")
 
     def json(self, value: Any) -> str:
-        """Serialize ``value`` to a JSON string using ``_json_parse``."""
-        return jsonlib.dumps(value, default=self._json_parse)
+        """
+        Serialize ``value`` to a JSON string using ``_json_parse``.
+
+        ``json_options`` are passed on to ``json.dumps``. This serializer
+        writes json fields to the database, so ``ensure_ascii=False``
+        needs a database (and columns) that can store the characters.
+        """
+        return jsonlib.dumps(value, default=self._json_parse, **self.json_options)
 
     def yaml(self, value: Any) -> str:
         """
