@@ -565,6 +565,32 @@ class TestValidators(unittest.TestCase):
         rtn = IS_DECIMAL_IN_RANGE(dot=",").formatter(0.25)
         self.assertEqual(rtn, "0,25")
 
+    def test_number_formatters_show_plain_digits(self):
+        # A form shows a number with plain digits and at least two decimals, never in exponent form.
+        D = decimal.Decimal
+        fmt = IS_DECIMAL_IN_RANGE().formatter
+        # A DECIMAL(10,7) zero comes back from MySQL as Decimal("0.0000000"), whose str() is "0E-7".
+        self.assertEqual(fmt(D("0.0000000")), "0.0000000")
+        self.assertEqual(fmt(D("0.0000001")), "0.0000001")
+        self.assertEqual(fmt(D("-0.00000012")), "-0.00000012")
+        self.assertEqual(fmt(D("1E+2")), "100.00")
+        self.assertEqual(IS_DECIMAL_IN_RANGE(dot=",").formatter(D("0.0000001")), "0,0000001")
+        # Controls: values str() already prints positionally.
+        self.assertEqual(fmt(D("0")), "0.00")
+        self.assertEqual(fmt(D("1.5")), "1.50")
+        self.assertEqual(fmt(D("12.345")), "12.345")
+        self.assertEqual(fmt(D("-7")), "-7.00")
+        fmt = IS_FLOAT_IN_RANGE().formatter
+        self.assertEqual(fmt(1e-07), "0.0000001")
+        self.assertEqual(fmt(2.5e-05), "0.000025")
+        self.assertEqual(fmt(1e16), "10000000000000000.00")
+        # Controls: values str() already prints positionally.
+        self.assertEqual(fmt(0.0), "0.00")
+        self.assertEqual(fmt(0.25), "0.25")
+        self.assertEqual(fmt(-3.0), "-3.00")
+        # A default that isn't a number must not break the form that shows it.
+        self.assertIn("one", fmt("one"))
+
     def test_IS_NOT_EMPTY(self):
         rtn = IS_NOT_EMPTY()(1)
         self.assertEqual(rtn, (1, None))
