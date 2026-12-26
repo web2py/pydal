@@ -136,6 +136,40 @@ class TestCache(DALtest):
         db(db.person.name == "bob").select(db.person.ALL, cache=custom_cache)
         self.assertEqual(list(cache.storage), ["custom-select-key"])
 
+    def testCachedCountsKeepOneEntryPerQuery(self):
+        db = self.connect("sqlite:memory")
+        cache = SimpleCache()
+        db.define_table("person", Field("name"))
+        db.define_table("pet", Field("name"))
+        db.person.insert(name="alice")
+        for name in ("rex", "rex", "tom"):
+            db.pet.insert(name=name)
+
+        for option in ((cache, 60), {"model": cache, "expiration": 60}):
+            cache.clear()
+            # Another table, another value, and another distinct are other queries.
+            self.assertEqual(db(db.person).count(cache=option), 1)
+            self.assertEqual(db(db.pet).count(cache=option), 3)
+            self.assertEqual(db(db.pet.name == "rex").count(cache=option), 2)
+            self.assertEqual(db(db.pet.name == "tom").count(cache=option), 1)
+            self.assertEqual(db(db.pet).count(distinct=db.pet.name, cache=option), 2)
+            self.assertEqual(len(cache.storage), 5)
+            # The same query again is answered from the cache, so it misses the new row.
+            db.pet.insert(name="new")
+            self.assertEqual(db(db.pet).count(cache=option), 3)
+            self.assertEqual(len(cache.storage), 5)
+            db(db.pet.name == "new").delete()
+
+        # A select with the same SQL as a count caches rows, not a number.
+        cache.clear()
+        self.assertEqual(db(db.pet).count(cache=(cache, 60)), 3)
+        rows = db(db.pet).select("COUNT(*)", cache=(cache, 60), cacheable=True)
+        self.assertEqual(rows.first()["COUNT(*)"], 3)
+
+        cache.clear()
+        db(db.pet).count(cache={"model": cache, "expiration": 60, "key": "my-key"})
+        self.assertEqual(list(cache.storage), ["my-key"])
+
     def testSelectCacheKeyCompatibility(self):
         db = self.connect("sqlite:memory")
         adapter = db._adapter
