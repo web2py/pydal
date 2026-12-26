@@ -3141,18 +3141,17 @@ class Set(Serializable):
     def count(self, distinct=None, cache=None):
         db = self.db
         if cache:
-            sql = self._count(distinct=distinct)
             if isinstance(cache, dict):
                 cache_model = cache["model"]
                 time_expire = cache["expiration"]
                 key = cache.get("key")
-                if not key:
-                    key = f"{db._uri}/sql"
-                    key = hashlib_md5(key).hexdigest()
             else:
                 cache_model, time_expire = cache
-                key = f"{db._uri}/sql"
-                key = hashlib_md5(key).hexdigest()
+                key = None
+            if not key:
+                key = db._adapter._select_cache_key(self._count(distinct=distinct))
+                # A select may have this same SQL, and it caches rows instead of a number.
+                key = hashlib_md5(key + "/count").hexdigest()
             return cache_model(
                 key,
                 lambda self=self, distinct=distinct: db._adapter.count(
