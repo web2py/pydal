@@ -968,6 +968,9 @@ class IS_INT_IN_RANGE(Validator):
 
 def str2dec(number):
     s = str(number)
+    if isinstance(number, (float, decimal.Decimal)) and "e" in s.lower():
+        # str() uses exponent notation for tiny or huge values, e.g. Decimal("0E-7") or 1e-07.
+        s = format(decimal.Decimal(s), "f")
     if "." not in s:
         s += ".00"
     else:
