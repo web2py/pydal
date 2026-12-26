@@ -31,6 +31,7 @@ from .is_url_validators import *
 from .querybuilder import *
 from .restapi import *
 from .scheduler import *
+from .json_options import *
 from .smart_query import *
 from .tags import *
 from .validation import *
