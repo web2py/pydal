@@ -479,8 +479,20 @@ class SQLCompiler:
 
     # ------------------------------------------------------------------ utils
     def q(self, name: str) -> str:
-        """Apply the dialect's ``quote_template`` to ``name`` (e.g. ``"foo"``)."""
+        """Quote ``name`` as the bound backend does (backticks on MySQL), else with ``quote_template``."""
+        if self.adapter is not None:
+            return self.adapter.dialect.quote(name)
         return self.quote_template % name
+
+    def _bound_table(self, tablename: str):
+        """The adapter's Table named ``tablename``, or None; a lazy table not yet used is defined here."""
+        if self.adapter is None:
+            return None
+        db = self.adapter.db
+        # db.get() only sees tables already defined, so it misses a lazy table no code has touched yet.
+        if tablename in getattr(db, "_LAZY_TABLES", {}):
+            return db[tablename]
+        return db.get(tablename)
 
     def _table_sql(self, tablename: str) -> str:
         """
@@ -489,10 +501,9 @@ class SQLCompiler:
         Honors user-supplied ``rname=`` when an adapter is bound. Falls
         back to quoted logical name otherwise.
         """
-        if self.adapter is not None:
-            t = self.adapter.db.get(tablename)
-            if t is not None:
-                return t._rname
+        t = self._bound_table(tablename)
+        if t is not None:
+            return t._rname
         return self.q(tablename)
 
     def _writing_alias(self, tablename: str) -> str:
@@ -501,10 +512,9 @@ class SQLCompiler:
         ``writing_alias`` when possible (it rejects aliased writes on
         SQLite, for example).
         """
-        if self.adapter is not None:
-            t = self.adapter.db.get(tablename)
-            if t is not None:
-                return self.adapter.dialect.writing_alias(t)
+        t = self._bound_table(tablename)
+        if t is not None:
+            return self.adapter.dialect.writing_alias(t)
         return self.q(tablename)
 
     def _column_sql(self, tablename: str, fieldname: str) -> str:
@@ -513,7 +523,7 @@ class SQLCompiler:
         SQL identifier (``_rname`` — already-quoted-or-not).
         """
         if self.adapter is not None:
-            t = self.adapter.db.get(tablename)
+            t = self._bound_table(tablename)
             if t is not None and fieldname in t.fields:
                 return t[fieldname]._rname
         return self.q(fieldname)
@@ -543,7 +553,7 @@ class SQLCompiler:
         if n.sqlsafe is not None:
             return n.sqlsafe
         if self.adapter is not None:
-            t = self.adapter.db.get(n.table)
+            t = self._bound_table(n.table)
             if t is not None and n.name in t.fields:
                 return t[n.name].sqlsafe
         return self.q(n.table) + "." + self.q(n.name)
@@ -644,7 +654,7 @@ class SQLCompiler:
         # handles rname + aliasing + dialect quirks. The standalone path
         # (no adapter) keeps the plain quoted form for unit tests.
         if self.adapter is not None:
-            t = self.adapter.db.get(n.name)
+            t = self._bound_table(n.name)
             if t is not None:
                 if n.alias and n.alias != n.name:
                     return self.adapter.sqlsafe_table(n.alias, t._rname)
