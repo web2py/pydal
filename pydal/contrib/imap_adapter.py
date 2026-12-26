@@ -159,7 +159,7 @@ class IMAPAdapter(NoSQLAdapter):
     dbengine = "imap"
 
     REGEX_URI = re.compile(
-        "^(?P<user>[^:]+)(\:(?P<password>[^@]*))?@(?P<host>\[[^/]+\]|[^\:@]+)(\:(?P<port>[0-9]+))?$"
+        r"^(?P<user>[^:]+)(\:(?P<password>[^@]*))?@(?P<host>\[[^/]+\]|[^\:@]+)(\:(?P<port>[0-9]+))?$"
     )
 
     def __init__(
@@ -437,7 +437,7 @@ class IMAPAdapter(NoSQLAdapter):
                 # remove unwanted characters and store original names
                 # Don't allow leading non alphabetic characters
                 mailbox_name = re.sub(
-                    "^[_0-9]*", "", re.sub("[^_\w]", "", re.sub("[/ ]", "_", mailbox))
+                    "^[_0-9]*", "", re.sub(r"[^_\w]", "", re.sub("[/ ]", "_", mailbox))
                 )
                 mailboxes.append(mailbox_name)
                 self.connection.mailbox_names[mailbox_name] = mailbox
@@ -851,7 +851,7 @@ class IMAPAdapter(NoSQLAdapter):
 
             result, data = self.connection.append(mailbox, flags, struct_time, message)
             if result == "OK":
-                uid = int(re.findall("\d+", str(data))[-1])
+                uid = int(re.findall(r"\d+", str(data))[-1])
                 return self.db(table.uid == uid).select(table.id).first().id
             else:
                 raise Exception("IMAP message append failed: %s" % data)

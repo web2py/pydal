@@ -200,7 +200,7 @@ class Connection(object):
         """
         result, data = self.connection.append(mailbox, flags, struct_time, message)
         if result == "OK":
-            uid = int(re.findall("\d+", str(data))[-1])
+            uid = int(re.findall("\\d+", str(data))[-1])
         """
         last = self.spam[mailbox][-1]
         try:
