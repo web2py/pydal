@@ -551,6 +551,59 @@ class TestAstParamTypedFilters(unittest.TestCase):
         self.assertEqual(row.active, True)
 
 
+class TestAstParamDecimal(unittest.TestCase):
+    """A decimal field takes Decimal values, which is what IS_DECIMAL_IN_RANGE hands a form's insert."""
+
+    def setUp(self):
+        from decimal import Decimal
+
+        self.D = Decimal
+        self.db = DAL("sqlite:memory")
+        self.db.define_table(
+            "amount",
+            Field("name"),
+            Field("d", "decimal(7,2)"),
+            Field("flag", "boolean"),
+            Field("units", "bigint"),
+        )
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_insert_filter_and_update_with_decimal(self):
+        D, t = self.D, self.db.amount
+        rid = t.insert(name="a", d=D("1.25"))
+        self.assertEqual(t[rid].d, D("1.25"))
+        self.assertEqual([r.name for r in self.db(t.d == D("1.25")).select()], ["a"])
+        self.db(t.id == rid).update(d=D("-2.50"))
+        self.assertEqual(t[rid].d, D("-2.50"))
+
+    def test_decimal_compares_as_a_number_with_an_expression(self):
+        # A sum or a computed value has no column type for SQLite to convert the other side to.
+        D, t = self.D, self.db.amount
+        for name, d in (("a", "1.25"), ("a", "3"), ("b", "10")):
+            t.insert(name=name, d=D(d))
+        total = t.d.sum()
+        for having, names in ((total > D("5"), ["b"]), (total < D("5"), ["a"])):
+            rows = self.db(t).select(t.name, total, groupby=t.name, having=having)
+            self.assertEqual([r.amount.name for r in rows], names)
+        rows = self.db((t.d + 1) > D("3.5")).select(orderby=t.d)
+        self.assertEqual([r.d for r in rows], [D("3"), D("10")])
+
+    def test_decimal_for_boolean_and_bigint_fields(self):
+        D, t = self.D, self.db.amount
+        self.assertIs(t[t.insert(flag=D("1"))].flag, True)
+        self.assertIs(t[t.insert(flag=D("0"))].flag, False)
+        # The first integer a float cannot hold: MySQL and PostgreSQL return SUM() of integers as Decimal.
+        self.assertEqual(t[t.insert(units=D(2**53 + 1))].units, 2**53 + 1)
+
+    def test_other_value_types_still_bind(self):
+        # Controls: text and float values for a decimal field were already accepted.
+        D, t = self.D, self.db.amount
+        self.assertEqual(t[t.insert(name="s", d="3.75")].d, D("3.75"))
+        self.assertEqual(t[t.insert(name="f", d=0.5)].d, D("0.50"))
+
+
 @unittest.skipUnless(IS_POSTGRESQL, "live PostgreSQL only")
 class TestPostgresParamExecution(unittest.TestCase):
     """Round-trip PostgreSQL's default parameterized compiler path."""
