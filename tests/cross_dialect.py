@@ -247,6 +247,52 @@ class TestCrossDialectQuoting(unittest.TestCase):
 
 
 @unittest.skipIf(IS_NOSQL, "SQL-only")
+class TestCompilerNamesTablesItHasNotLoaded(unittest.TestCase):
+    """
+    A query may name a table this DAL declared lazily and has not loaded
+    yet, or one known only to another DAL. MySQL reads ``"name"`` as a
+    string literal, so every such table must reach it backticked, by its
+    physical name. The AST compiler stays on: it is what renders these.
+    """
+
+    def mysql_db(self, **kwargs):
+        from pydal.backends.mysql import MySQLDialect
+
+        db = DAL("sqlite:memory", migrate=False, **kwargs)
+        self.addCleanup(db.close)
+        db._adapter.dialect = MySQLDialect(db._adapter)
+        return db
+
+    def setUp(self):
+        self.db = self.mysql_db(lazy_tables=True)
+        self.db.define_table("parent", Field("name"))
+        self.db.define_table("child", Field("parent_id", "integer"), rname="real_child")
+        self.other = self.mysql_db()
+        self.other.define_table("child", Field("parent_id", "integer"), rname="real_child")
+        self.other.define_table("stranger", Field("parent_id", "integer"))
+
+    def test_lazy_table_not_yet_loaded_uses_its_rname(self):
+        db = self.db
+        sql = db(db.parent.id == self.other.child.parent_id)._select(db.parent.name)
+        # pydal writes an rname verbatim, as the SQL name the model gives.
+        self.assertIn("FROM `parent`, real_child WHERE", sql)
+        self.assertNotIn('"', sql)
+
+    def test_table_unknown_to_this_dal_is_quoted_by_the_dialect(self):
+        db = self.db
+        sql = db(db.parent.id == self.other.stranger.parent_id)._select(db.parent.name)
+        self.assertIn("FROM `parent`, `stranger` WHERE", sql)
+        self.assertNotIn('"', sql)
+
+    def test_loaded_tables_of_this_dal_render_unchanged(self):
+        # Control: a query using only loaded tables of its own DAL already rendered correctly.
+        db = self.db
+        sql = db(db.parent.id == db.child.parent_id)._select(db.parent.name)
+        self.assertIn("FROM `parent`, real_child WHERE", sql)
+        self.assertNotIn('"', sql)
+
+
+@unittest.skipIf(IS_NOSQL, "SQL-only")
 class TestCrossDialectRegexpSyntax(unittest.TestCase):
     """
     The ``regexp`` operator is a single-statement smoke test that the
