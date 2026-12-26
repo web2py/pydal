@@ -12,6 +12,8 @@ Everything else inherits from SQLCompiler unchanged.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from ..backends.sqlite import SQLite
 from . import compilers
 from .sql import SQLCompiler
@@ -40,6 +42,16 @@ class SQLiteCompiler(SQLCompiler):
         if n.distinct is not True and n.distinct:
             raise SyntaxError("DISTINCT ON is not supported by SQLite")
         return super()._compile_select_body(n)
+
+    def _adapt_for_bind(self, value, type_):
+        """Bind a Decimal as a number, since sqlite3 cannot bind Decimal itself."""
+        value = super()._adapt_for_bind(value, type_)
+        if isinstance(value, Decimal):
+            if type_ in ("integer", "bigint") and value == value.to_integral_value():
+                return int(value)
+            # Not str(value): SQLite sorts text after every number, so ``SUM(d) > '5'`` is never true.
+            return float(value)
+        return value
 
     def fn_extract(self, args, opts):
         """SQLite extract via the ``web2py_extract`` user function."""
