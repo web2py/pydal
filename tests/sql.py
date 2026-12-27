@@ -1090,6 +1090,30 @@ class TestBelongs(DALtest):
             2,
         )
 
+    def testBelongsWithNull(self):
+        db = self.connect()
+        db.define_table("tt", Field("aa", "integer"))
+
+        for value in (1, 2, 3, None):
+            db.tt.insert(aa=value)
+
+        cases = [
+            ((1, None), True, [1, None]),
+            ((None, 1), True, [1, None]),
+            ((1, 1, None, None), True, [1, None]),
+            ((None,), True, [None]),
+            ((1, None), False, [1]),
+            ((3, 1, 1), False, [1, 3]),
+            ((), False, []),
+        ]
+
+        for values, null, expected in cases:
+            with self.subTest(values=values, null=null):
+                rows = db(
+                    db.tt.aa.belongs(values, null=null)
+                ).select(orderby=db.tt.id)
+                self.assertEqual([row.aa for row in rows], expected)
+
 
 class TestContains(DALtest):
     def testRun(self):
