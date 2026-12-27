@@ -1114,6 +1114,27 @@ class TestBelongs(DALtest):
                 ).select(orderby=db.tt.id)
                 self.assertEqual([row.aa for row in rows], expected)
 
+    def testBelongsWithReferenceAndNull(self):
+        db = self.connect()
+        db.define_table("parent", Field("name"))
+        db.define_table("child", Field("parent_id", "reference parent"))
+
+        parent_id = db.parent.insert(name="parent")
+
+        db.child.insert(parent_id=parent_id)
+        db.child.insert(parent_id=None)
+
+        reference = db(db.child.parent_id != None).select().first().parent_id
+
+        self.assertEqual(
+            db(db.child.parent_id.belongs([reference, None], null=True)).count(),
+            2,
+        )
+        self.assertEqual(
+            db(db.child.parent_id.belongs([reference, None], null=False)).count(),
+            1,
+        )
+
 
 class TestContains(DALtest):
     def testRun(self):
