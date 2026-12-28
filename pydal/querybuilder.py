@@ -165,11 +165,14 @@ class QueryBuilder:
         # Build token-driven regexes once per instance.
         self.re_not = re.compile(r"^(" + "|".join(self.tokens_not) + r")(\W.*)$")
         # Reverse-sort so longest tokens are tried first in the
-        # alternation (so ``is null`` matches before ``is``).
+        # alternation (so ``is null`` matches before ``is``). A token that
+        # ends with a letter must not be followed by one, or the value in
+        # ``is india`` would be split into ``is in`` and ``dia``.
         self.re_op = re.compile(
             "^("
             + "|".join(
-                t.replace(" ", r"\s+") for t in sorted(self.tokens_ops, reverse=True)
+                t.replace(" ", r"\s+") + (r"(?!\w)" if t[-1:].isalnum() else "")
+                for t in sorted(self.tokens_ops, reverse=True)
             )
             + r")\s*(.*)$"
         )
