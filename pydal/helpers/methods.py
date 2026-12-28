@@ -8,7 +8,7 @@ on a class:
 
 * URI cleanup: ``hide_password``.
 * Query DSL helpers: ``xorify``, ``use_common_filters``,
-  ``merge_tablemaps``, ``smart_query``.
+  ``joins_for_query``, ``merge_tablemaps``, ``smart_query``.
 * List-of-* encoding: ``bar_encode`` / ``bar_decode_integer`` /
   ``bar_decode_string`` (and the underlying ``bar_escape`` /
   ``bar_unescape``).
@@ -20,6 +20,7 @@ on a class:
 * Archive: ``archive_record`` (record-versioning hook).
 """
 
+import copy
 import os
 import re
 import uuid
@@ -90,6 +91,25 @@ def use_common_filters(query: Any) -> bool:
         and hasattr(query, "ignore_common_filters")
         and not query.ignore_common_filters
     )
+
+
+def joins_for_query(query: Any, joins: Any) -> Any:
+    """
+    The ``join=`` or ``left=`` of a select on ``query``.
+
+    A query that opted out of common filters takes the ON conditions of its
+    joins with it. They are copied, as a join can be used again.
+    """
+    if not getattr(query, "ignore_common_filters", False):
+        return joins
+    if isinstance(joins, (list, tuple)):
+        return [joins_for_query(query, join) for join in joins]
+    condition = getattr(joins, "second", None)
+    if use_common_filters(condition):
+        joins = copy.copy(joins)
+        joins.second = copy.copy(condition)
+        joins.second.ignore_common_filters = True
+    return joins
 
 
 def merge_tablemaps(*maplist: Dict) -> Dict:
