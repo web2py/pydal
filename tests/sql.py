@@ -1324,6 +1324,23 @@ class TestDatetime(DALtest):
         db.tt.insert(aa=t0)
         self.assertEqual(db().select(db.tt.aa)[0].aa, t0)
 
+    @unittest.skipIf(IS_ORACLE, "pure TIME types without dates are not possible in Oracle")
+    def testTimeParts(self):
+        db = self.connect()
+        db.define_table("tt", Field("aa", "time"))
+        db.tt.insert(aa=datetime.time(10, 30, 55))
+        db.tt.insert(aa=datetime.time(0, 5, 0))
+        db.tt.insert(aa=None)
+        self.assertEqual(db(db.tt.aa.hour() == 10).count(), 1)
+        self.assertEqual(db(db.tt.aa.minutes() < 30).count(), 1)
+        self.assertEqual(db(db.tt.aa.seconds() >= 0).count(), 2)
+        parts = (db.tt.aa.hour(), db.tt.aa.minutes(), db.tt.aa.seconds())
+        rows = db(db.tt).select(*parts, orderby=db.tt.id)
+        self.assertEqual(
+            [[row[part] for part in parts] for row in rows],
+            [[10, 30, 55], [0, 5, 0], [None, None, None]],
+        )
+
 
 class TestExpressions(DALtest):
     @unittest.skipIf(IS_POSTGRESQL, "PG8000 does not like these")
