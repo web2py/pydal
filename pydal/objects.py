@@ -1204,7 +1204,9 @@ class Table(Serializable, BasicStorage):
             quoting=quoting,
         )
         colnames = None
-        if isinstance(id_map, dict):
+        if id_map is None and id_offset is None:
+            id_offset = {}
+        elif isinstance(id_map, dict):
             if self._tablename not in id_map:
                 id_map[self._tablename] = {}
             id_map_self = id_map[self._tablename]
@@ -1255,6 +1257,31 @@ class Table(Serializable, BasicStorage):
             else:
                 return False
 
+        def insert_with_id_offset(ditems, csv_id):
+            nonlocal first
+            curr_id = inserting(**ditems)
+            if validate:
+                curr_id = curr_id["id"]
+                if curr_id is None:
+                    return None
+            if first:
+                first = False
+                # First curr_id is bigger than csv_id,
+                # then we are not restoring but
+                # extending db table with csv db table
+                id_offset[self._tablename] = (
+                    (curr_id - csv_id) if curr_id > csv_id else 0
+                )
+            # create new id until we get the same as old_id+offset
+            while curr_id < csv_id + id_offset[self._tablename]:
+                self._db(getattr(self, cid) == curr_id).delete()
+                curr_id = inserting(**ditems)
+                if validate:
+                    curr_id = curr_id["id"]
+                    if curr_id is None:
+                        return None
+            return curr_id
+
         first = True
         unique_idx = None
         for lineno, line in enumerate(reader):
@@ -1291,33 +1318,24 @@ class Table(Serializable, BasicStorage):
                                 csv_id = int(value)
                         except ValueError:
                             raise RuntimeError("Unable to parse line:%s" % (lineno + 1))
-                if not (id_map or csv_id is None or id_offset is None or unique_idx):
-                    curr_id = inserting(**ditems)
-                    if first:
-                        first = False
-                        # First curr_id is bigger than csv_id,
-                        # then we are not restoring but
-                        # extending db table with csv db table
-                        id_offset[self._tablename] = (
-                            (curr_id - csv_id) if curr_id > csv_id else 0
-                        )
-                    # create new id until we get the same as old_id+offset
-                    while curr_id < csv_id + id_offset[self._tablename]:
-                        self._db(getattr(self, cid) == curr_id).delete()
-                        curr_id = inserting(**ditems)
+                preserve_ids = not (id_map or csv_id is None or id_offset is None)
                 # Validation. Check for duplicate of 'unique' &,
                 # if present, update instead of insert.
-                elif not unique_idx:
-                    new_id = inserting(**ditems)
-                else:
+                if unique_idx is not None:
                     unique_value = line[unique_idx]
                     query = getattr(self, unique) == unique_value
                     record = self._db(query).select().first()
                     if record:
                         record.update_record(**ditems)
                         new_id = record[self._id.name]
+                    elif preserve_ids:
+                        new_id = insert_with_id_offset(ditems, csv_id)
                     else:
                         new_id = inserting(**ditems)
+                elif preserve_ids:
+                    new_id = insert_with_id_offset(ditems, csv_id)
+                else:
+                    new_id = inserting(**ditems)
                 if id_map and csv_id is not None:
                     id_map_self[csv_id] = new_id
             if lineno % 1000 == 999:
