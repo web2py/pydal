@@ -293,6 +293,52 @@ class TestCompilerNamesTablesItHasNotLoaded(unittest.TestCase):
 
 
 @unittest.skipIf(IS_NOSQL, "SQL-only")
+class TestMySQLCompiler(unittest.TestCase):
+    """
+    MySQL reads ``||`` as a logical OR and has no ``EXTRACT(epoch ...)``,
+    so the compiler picked for the MySQL adapter must render ``CONCAT``
+    and ``UNIX_TIMESTAMP``, as ``MySQLDialect`` does.
+    """
+
+    def setUp(self):
+        from pydal.backends.mysql import MySQL, MySQLDialect
+        from pydal.compilers import compilers
+
+        self.db = DAL("sqlite:memory", migrate=False)
+        self.addCleanup(self.db.close)
+        adapter = self.db._adapter
+        adapter.dialect = MySQLDialect(adapter)
+        # The compiler class a real MySQL connection gets, without a server.
+        compiler_class = type(compilers.get_for(MySQL.__new__(MySQL)))
+        adapter.compiler = compiler_class(adapter)
+        self.db.define_table(
+            "t", Field("name"), Field("n", "integer"), Field("ts", "datetime")
+        )
+
+    def test_string_concatenation(self):
+        t = self.db.t
+        self.assertEqual(
+            self.db(t.name + "x" == "ax")._select(t.name + "x"),
+            "SELECT CONCAT(`t`.`name`,'x') FROM `t` "
+            "WHERE (CONCAT(`t`.`name`,'x') = 'ax');",
+        )
+        self.assertEqual(
+            self.db(t.id == 1)._update(name=t.name + "x"),
+            "UPDATE `t` SET `name`=CONCAT(`t`.`name`,'x') WHERE (`t`.`id` = 1);",
+        )
+
+    def test_numeric_addition_is_unchanged(self):
+        t = self.db.t
+        self.assertIn("(`t`.`n` + 1)", self.db(t.id == 1)._select(t.n + 1))
+
+    def test_epoch(self):
+        t = self.db.t
+        self.assertIn(
+            "UNIX_TIMESTAMP(`t`.`ts`)", self.db(t.id == 1)._select(t.ts.epoch())
+        )
+
+
+@unittest.skipIf(IS_NOSQL, "SQL-only")
 class TestCrossDialectRegexpSyntax(unittest.TestCase):
     """
     The ``regexp`` operator is a single-statement smoke test that the
