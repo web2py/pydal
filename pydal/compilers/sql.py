@@ -392,7 +392,10 @@ class SQLCompiler:
         try:
             table = n.sqlsafe if n.sqlsafe is not None else self._table_sql(n.table)
             if not n.rows or not n.rows[0]:
-                sql = "INSERT INTO %s DEFAULT VALUES;" % table
+                if self.adapter is not None:
+                    sql = self.adapter.dialect.insert_empty(table)
+                else:
+                    sql = "INSERT INTO %s DEFAULT VALUES;" % table
             else:
                 if len(n.rows) > 1:
                     raise NotImplementedError("multi-row INSERT not yet supported")
