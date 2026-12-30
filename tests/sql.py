@@ -1504,6 +1504,29 @@ class TestExpressions(DALtest):
 
 
 class TestTableAliasing(DALtest):
+    def test_virtual_fields_on_alias(self):
+        db = self.connect()
+        person = db.define_table("person", Field("name"))
+        person.upper_name = Field.Virtual(lambda row: row.person.name.upper())
+        person.lower_name = Field.Lazy(lambda row: row.person.name.lower())
+        first = person.insert(name="Alice")
+        second = person.insert(name="Bob")
+        other = person.with_alias("other_person")
+
+        row = db(other.id == second).select(other.ALL).first()
+        self.assertEqual(row.upper_name, "BOB")
+        self.assertEqual(row.lower_name(), "bob")
+        self.assertNotIn("person", row)
+        self.assertNotIn("upper_name", db(other.id == second).select(other.id).first())
+
+        joined = db(person.id == first).select(
+            person.ALL, other.ALL, left=other.on(other.id == second)
+        ).first()
+        self.assertEqual(joined.person.upper_name, "ALICE")
+        self.assertEqual(joined.other_person.upper_name, "BOB")
+        self.assertEqual(joined.person.lower_name(), "alice")
+        self.assertEqual(joined.other_person.lower_name(), "bob")
+
     def testRun(self):
         db = self.connect()
         db.define_table("t1", Field("aa"))
