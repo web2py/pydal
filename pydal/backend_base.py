@@ -48,6 +48,7 @@ from .helpers.methods import (
     bar_decode_integer,
     bar_decode_string,
     bar_encode,
+    joins_for_query,
     merge_tablemaps,
     use_common_filters,
     xorify,
@@ -1405,6 +1406,8 @@ class SQLAdapter(BaseAdapter):
         #: parse tablemap
         tablemap = self.tables(query)
         #: apply common filters if needed
+        join = joins_for_query(query, join)
+        left = joins_for_query(query, left)
         if use_common_filters(query):
             query = self.common_filter(query, list(tablemap.values()))
         #: auto-adjust tables

@@ -2192,6 +2192,42 @@ class TestCommonFilters(DALtest):
         db.t2._common_filter = None
         self.assertEqual(db(db.t2).count(), 3)
 
+    def testIgnoreInJoins(self):
+        db = self.connect()
+        db.define_table(
+            "t1", Field("aa", "integer"), common_filter=lambda q: db.t1.aa > 1
+        )
+        db.define_table(
+            "t2",
+            Field("aa", "integer"),
+            Field("b", db.t1),
+            common_filter=lambda q: db.t2.aa < 6,
+        )
+        i1 = db.t1.insert(aa=1)
+        i2 = db.t1.insert(aa=2)
+        db.t1.insert(aa=3)
+        db.t2.insert(aa=4, b=i1)
+        db.t2.insert(aa=5, b=i2)
+        db.t2.insert(aa=6, b=i2)
+        t3 = db.t1.with_alias("t3")
+        on_t2 = db.t2.on(db.t2.b == db.t1.id)
+        on_t3 = t3.on(t3.id == db.t2.b)
+
+        def rows(ignore, **joins):
+            dbset = db(db.t1, ignore_common_filters=ignore)
+            return len(dbset.select(db.t1.id, db.t2.id, **joins))
+
+        for joins, filtered, ignored in (
+            (dict(left=on_t2), 2, 4),
+            (dict(left=[on_t2]), 2, 4),
+            (dict(join=on_t2), 1, 3),
+            (dict(join=on_t2, left=on_t3), 1, 3),
+        ):
+            self.assertEqual(rows(False, **joins), filtered)
+            self.assertEqual(rows(True, **joins), ignored)
+            # the joins themselves are left alone
+            self.assertEqual(rows(False, **joins), filtered)
+
 
 class TestDateAndTimes(DALtest):
     def testRun(self):

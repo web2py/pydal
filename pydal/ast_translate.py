@@ -22,7 +22,12 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from . import ast
 from .helpers.classes import SQLCustomType
-from .helpers.methods import merge_tablemaps, use_common_filters, xorify
+from .helpers.methods import (
+    joins_for_query,
+    merge_tablemaps,
+    use_common_filters,
+    xorify,
+)
 from .objects import DialectOp, Expression, Field, Query, Select, Table
 
 
@@ -423,8 +428,8 @@ def set_to_select(
     db = s.db
     adapter = db._adapter
     query = s.query
-    join_param = attrs.get("join")
-    left_param = attrs.get("left")
+    join_param = joins_for_query(query, attrs.get("join"))
+    left_param = joins_for_query(query, attrs.get("left"))
     if join_param and left_param:
         raise NotImplementedError(
             "set_to_select: simultaneous join= and left= not yet supported"
