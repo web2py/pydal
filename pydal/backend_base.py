@@ -944,15 +944,24 @@ class BaseAdapter(ConnectionPool, metaclass=AdapterMeta):
             new_row["_extra"] = extras
         #: add virtuals
         new_row = self.db.Row(**new_row)
-        for tablename in fields_virtual.keys():
-            for f, v in fields_virtual[tablename][1]:
+        for tablename, (table, virtuals) in fields_virtual.items():
+            methods = fields_lazy[tablename][1]
+            if not virtuals and not methods:
+                continue
+            callback_row = new_row
+            if table._dalname != tablename:
+                # Callbacks refer to the table's original DAL name. Give each
+                # alias its own view without overwriting a joined base row.
+                callback_row = self.db.Row(**new_row)
+                callback_row[table._dalname] = new_row[tablename]
+            for f, v in virtuals:
                 try:
-                    new_row[tablename][f] = v.f(new_row)
+                    new_row[tablename][f] = v.f(callback_row)
                 except (AttributeError, KeyError):
                     pass  # not enough fields to define virtual field
-            for f, v in fields_lazy[tablename][1]:
+            for f, v in methods:
                 try:
-                    new_row[tablename][f] = v.handler(v.f, new_row)
+                    new_row[tablename][f] = v.handler(v.f, callback_row)
                 except (AttributeError, KeyError):
                     pass  # not enough fields to define virtual field
         return new_row
