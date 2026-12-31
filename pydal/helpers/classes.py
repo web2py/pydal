@@ -359,7 +359,10 @@ class SQLCustomType:
     Args:
         type: the pydal-level type (default ``"string"``).
         native: the backend-specific column type (e.g. ``"integer"``).
-        encoder: function to encode a value before storing.
+        encoder: function to encode a value before storing. Unless
+            ``type`` is ``"string"``, ``"text"`` or ``"json"``, text that
+            it builds is put into the SQL as is, so it must not build it
+            from unchecked input.
         decoder: function to decode a fetched value back to a Python
             object.
         validator: validator(s) to use; defaults to the type's default.

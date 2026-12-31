@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from . import ast
+from .helpers.classes import SQLCustomType
 from .helpers.methods import merge_tablemaps, use_common_filters, xorify
 from .objects import DialectOp, Expression, Field, Query, Select, Table
 
@@ -136,6 +137,17 @@ def _field_type(node: Any) -> Optional[str]:
     return t if isinstance(t, str) else None
 
 
+def _value_type(node: Any) -> Any:
+    """
+    Type of a value that is used with the left operand ``node``.
+
+    Same as ``_field_type``, but keeps a ``SQLCustomType``: a ``Literal``
+    without a type is put into the SQL unquoted.
+    """
+    t = getattr(node, "type", None)
+    return t if isinstance(t, SQLCustomType) else _field_type(node)
+
+
 def _expr_to_ast(expr) -> ast.Node:
     op = expr.op
     f, s = expr.first, expr.second
@@ -186,7 +198,7 @@ def _expr_to_ast(expr) -> ast.Node:
     if name in ("eq", "ne"):
         if s is None:
             return ast.UnaryOp("is_null" if name == "eq" else "is_not_null", to_ast(f))
-        return ast.BinOp(name, to_ast(f), to_ast(s, type_hint=_field_type(f)))
+        return ast.BinOp(name, to_ast(f), to_ast(s, type_hint=_value_type(f)))
 
     # ---------- string match with opts ----------
     oa = getattr(expr, "optional_args", None) or {}
@@ -217,7 +229,7 @@ def _expr_to_ast(expr) -> ast.Node:
 
     # ---------- belongs / IN ----------
     if name == "belongs":
-        ftype = _field_type(f)
+        ftype = _value_type(f)
         if isinstance(s, ast.Node):
             # AST-native subquery from Set.subselect(...).
             return ast.InList(to_ast(f), (s,))
@@ -238,7 +250,9 @@ def _expr_to_ast(expr) -> ast.Node:
     if name == "add":
         ftype = _field_type(f)
         opts = (("left_type", ftype),) if ftype else ()
-        return ast.BinOp("add", to_ast(f), to_ast(s, type_hint=ftype), opts=opts)
+        return ast.BinOp(
+            "add", to_ast(f), to_ast(s, type_hint=_value_type(f)), opts=opts
+        )
 
     # ---------- COUNT(field [, distinct]) ----------
     if name == "count":
@@ -263,7 +277,7 @@ def _expr_to_ast(expr) -> ast.Node:
 
     # ---------- plain BinOps ----------
     if name in _PLAIN_BINOPS:
-        return ast.BinOp(name, to_ast(f), to_ast(s, type_hint=_field_type(f)))
+        return ast.BinOp(name, to_ast(f), to_ast(s, type_hint=_value_type(f)))
 
     # ---------- plain UnaryOps ----------
     if name in _PLAIN_UNARYOPS:
@@ -290,7 +304,7 @@ def _expr_to_ast(expr) -> ast.Node:
         )
 
     if name == "coalesce":
-        ftype = _field_type(f)
+        ftype = _value_type(f)
         others = s or ()
         return ast.FuncCall(
             "coalesce",
@@ -342,7 +356,7 @@ def _expr_to_ast(expr) -> ast.Node:
             "st_dwithin",
             (
                 to_ast(f),
-                to_ast(other, type_hint=_field_type(f)),
+                to_ast(other, type_hint=_value_type(f)),
                 to_ast(distance, type_hint="double"),
             ),
         )

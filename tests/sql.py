@@ -14,7 +14,8 @@ from unittest import skipIf
 from pydal import DAL, Field
 from io import BytesIO, StringIO
 from pydal.utils import to_bytes
-from pydal.helpers.classes import SQLALL, OpRow
+from pydal.helpers.classes import SQLALL, OpRow, SQLCustomType
+from pydal.helpers.methods import smart_query
 from pydal.objects import Expression, Row, Table
 
 from ._adapt import (
@@ -3523,6 +3524,78 @@ class TestSQLCustomType(DALtest):
         # r_id=t1.insert(cdata="car")
         # row=db(t1.id == r_id).select(t1.ALL).first()
         # self.assertEqual(row['cdata'], "'car'")
+
+    def testValuesAreQuoted(self):
+        # Values used with a custom type must not reach the SQL unquoted.
+        db = self.connect()
+        types = db._adapter.types
+        string = types["string"] % {"length": 256}
+        attacks = ("x' OR '1'='1", "'x' OR 1=1", "1 OR 1=1", ["x] OR 1=1 --"])
+        for name, custom in (
+            ("t0", SQLCustomType(type="string", native=string)),
+            ("t1", SQLCustomType(type="string", native=string, encoder=str)),
+            ("t2", SQLCustomType(type="double", native=string)),
+            ("t3", SQLCustomType(type="blob", native=string, encoder=lambda x: x)),
+        ):
+            table = db.define_table(name, Field("aa", custom))
+            aa = table.aa
+            table.insert(aa="a")
+            table.insert(aa="b")
+            for attack in attacks:
+                quoted = db._adapter.adapt(str(attack))
+                for query in (
+                    aa == attack,
+                    aa != attack,
+                    aa < attack,
+                    aa <= attack,
+                    aa > attack,
+                    aa >= attack,
+                    aa.belongs([attack]),
+                    aa.coalesce(attack) == "a",
+                    aa.lower() == attack,
+                    aa + attack == "a",
+                ):
+                    self.assertIn(quoted, db(query)._select(table.id))
+                self.assertEqual(db(aa == attack).count(), 0)
+                self.assertEqual(db(aa.belongs([attack])).count(), 0)
+                self.assertEqual(db(aa == attack).delete(), 0)
+                rid = table.insert(aa=attack)
+                self.assertEqual(table[rid].aa, str(attack))
+                self.assertEqual(db(aa == attack).count(), 1)
+                db(table.id == rid).update(aa=attack)
+                self.assertEqual(table[rid].aa, str(attack))
+                table[rid].delete_record()
+
+    def testSearchKeepsCommonFilter(self):
+        db = self.connect()
+        custom = SQLCustomType(
+            type="string", native=db._adapter.types["string"] % {"length": 256}
+        )
+        db.define_table("t0", Field("company", "integer"), Field("code", custom))
+        db.t0.insert(company=1, code="a")
+        db.t0.insert(company=2, code="b")
+        db.t0._common_filter = lambda query: db.t0.company == 1
+        typed = """t0.code = "'x')) OR 1=1 OR ((1=1" """
+        query = smart_query([db.t0.code], typed)
+        self.assertEqual(db(query).count(), 0)
+        self.assertEqual(len(db(query).select(db.t0.company)), 0)
+
+    def testEncoderIsUsedInFilters(self):
+        db = self.connect()
+        cents = SQLCustomType(
+            type="double",
+            native=db._adapter.types["integer"],
+            encoder=lambda x: int(round(float(x) * 100)),
+            decoder=lambda x: x / 100.0,
+        )
+        db.define_table("t0", Field("price", cents))
+        for price in (0, 1.5, 2.5):
+            db.t0.insert(price=price)
+        price = db.t0.price
+        self.assertEqual(db(price == 0).select().first().price, 0)
+        self.assertEqual(db(price == 1.5).count(), 1)
+        self.assertEqual(db(price > 1.5).count(), 1)
+        self.assertEqual(db(price.belongs([0, 2.5])).count(), 2)
 
 
 class TestLazy(DALtest):

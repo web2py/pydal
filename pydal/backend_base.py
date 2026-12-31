@@ -31,6 +31,7 @@ from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from numbers import Number
 
 from ._globals import IDENTITY
 from .connection import ConnectionPool
@@ -2885,11 +2886,20 @@ class SQLRepresenter(BaseRepresenter):
     """
 
     def _custom_type(self, value, field_type):
-        """Render a ``SQLCustomType`` via its ``encoder`` callback."""
-        value = field_type.encoder(value)
-        if value and field_type.type in ("string", "text", "json"):
-            return self.adapter.adapt(value)
-        return value or "NULL"
+        """
+        Render a ``SQLCustomType`` via its ``encoder`` callback.
+
+        Text types are always quoted. For the others, what the encoder built
+        may be SQL, such as ``0x6162``, and is used as is; but a value that
+        it left as it came may be a user's, so it is quoted too.
+        """
+        encoded = field_type.encoder(value)
+        if encoded is None or encoded == "" or encoded == b"":
+            return "NULL"
+        untouched = encoded is value and not isinstance(value, Number)
+        if untouched or field_type.type in ("string", "text", "json"):
+            return self.adapt(encoded)
+        return encoded
 
     @pre()
     def _before_all(self, obj, field_type):
