@@ -79,6 +79,9 @@ class SQLite(SQLAdapter):
         }
         try:
             if lookup != "epoch":
+                if s[2:3] == ":":
+                    # a time has no date in front
+                    s = " " * 11 + s
                 (i, j) = table[lookup]
                 return int(s[i:j])
             else:
