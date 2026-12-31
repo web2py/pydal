@@ -1091,6 +1091,51 @@ class TestBelongs(DALtest):
             2,
         )
 
+    def testBelongsWithNull(self):
+        db = self.connect()
+        db.define_table("tt", Field("aa", "integer"))
+
+        for value in (1, 2, 3, None):
+            db.tt.insert(aa=value)
+
+        cases = [
+            ((1, None), True, [1, None]),
+            ((None, 1), True, [1, None]),
+            ((1, 1, None, None), True, [1, None]),
+            ((None,), True, [None]),
+            ((1, None), False, [1]),
+            ((3, 1, 1), False, [1, 3]),
+            ((), False, []),
+        ]
+
+        for values, null, expected in cases:
+            with self.subTest(values=values, null=null):
+                rows = db(
+                    db.tt.aa.belongs(values, null=null)
+                ).select(orderby=db.tt.id)
+                self.assertEqual([row.aa for row in rows], expected)
+
+    def testBelongsWithReferenceAndNull(self):
+        db = self.connect()
+        db.define_table("parent", Field("name"))
+        db.define_table("child", Field("parent_id", "reference parent"))
+
+        parent_id = db.parent.insert(name="parent")
+
+        db.child.insert(parent_id=parent_id)
+        db.child.insert(parent_id=None)
+
+        reference = db(db.child.parent_id != None).select().first().parent_id
+
+        self.assertEqual(
+            db(db.child.parent_id.belongs([reference, None], null=True)).count(),
+            2,
+        )
+        self.assertEqual(
+            db(db.child.parent_id.belongs([reference, None], null=False)).count(),
+            1,
+        )
+
 
 class TestContains(DALtest):
     def testRun(self):
