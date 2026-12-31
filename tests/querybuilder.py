@@ -104,3 +104,12 @@ class TestQueryBuilder(unittest.TestCase):
         self.assertEqual(str(query), '("thing"."name" IS NOT NULL)')
         query = builder.parse("nome è uguale a Chair")
         self.assertEqual(str(query), '("thing"."name" = \'Chair\')')
+
+    def test_field_name_case(self):
+        db = DAL("sqlite:memory")
+        db.define_table("thing", Field("name"))
+        query = QueryBuilder(db.thing).parse("Name is Chair")
+        self.assertEqual(str(query), '("thing"."name" = \'Chair\')')
+        builder = QueryBuilder(db.thing, field_aliases={"Nome": "name"})
+        query = builder.parse("Nome is Chair")
+        self.assertEqual(str(query), '("thing"."name" = \'Chair\')')

@@ -153,7 +153,7 @@ class QueryBuilder:
         self.table = table
         # Either override all fields or none.
         if field_aliases:
-            self.fields = {k: table[v] for k, v in field_aliases.items()}
+            self.fields = {k.lower(): table[v] for k, v in field_aliases.items()}
         else:
             self.fields = {f.name.lower(): f for f in table if f.readable}
         if token_aliases is None:
@@ -280,7 +280,7 @@ class QueryBuilder:
                     raise QueryParseError(
                         f"Unable to parse {token}, expected a field name"
                     )
-                field = self.fields[token]
+                field = self.fields[token.lower()]
                 is_text = field.type in ("string", "text", "blob")
                 has_contains = is_text or field.type.startswith("list:")
                 token, text = next(text, self.re_op)
