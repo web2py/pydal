@@ -155,6 +155,32 @@ class TestCrossDialectSQLGeneration(unittest.TestCase):
                 finally:
                     self._close(db)
 
+    def test_empty_insert_on_mysql(self):
+        from pydal.compilers import SQLCompiler
+
+        # MySQL has no ``DEFAULT VALUES``, and ``VALUES (DEFAULT)`` only fits
+        # a table with one column.
+        db = _make_db_with_dialect(dict(self.dialects)["mysql"])
+        self.addCleanup(self._close, db)
+        expected = "INSERT INTO `person` () VALUES ();"
+        with self.subTest(path="legacy"):
+            self.assertEqual(db.person._insert(), expected)
+        db._adapter.compiler = SQLCompiler(db._adapter)
+        with self.subTest(path="compiler"):
+            self.assertEqual(db.person._insert(), expected)
+
+    def test_empty_insert_on_cubrid(self):
+        from pydal.backend_base import dialects
+        from pydal.backends.mysql import Cubrid
+        from pydal.compilers import SQLCompiler
+
+        # CUBRID takes ``DEFAULT VALUES`` and rejects MySQL's ``() VALUES ()``.
+        dialect_cls = type(dialects.get_for(Cubrid.__new__(Cubrid)))
+        db = _make_db_with_dialect(dialect_cls)
+        self.addCleanup(self._close, db)
+        db._adapter.compiler = SQLCompiler(db._adapter)
+        self.assertEqual(db.person._insert(), "INSERT INTO `person` DEFAULT VALUES;")
+
     def test_update_for_every_dialect(self):
         for label, dialect_cls in self.dialects:
             with self.subTest(dialect=label):

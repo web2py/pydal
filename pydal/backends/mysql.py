@@ -211,7 +211,7 @@ class MySQLDialect(SQLDialect):
         return varquote_aux(val, "`%s`")
 
     def insert_empty(self, table):
-        return "INSERT INTO %s VALUES (DEFAULT);" % table
+        return "INSERT INTO %s () VALUES ();" % table
 
     def delete(self, table, where=None):
         tablename = self.writing_alias(table)
@@ -260,6 +260,14 @@ class MySQLDialect(SQLDialect):
 
     def drop_index(self, name, table, if_exists=False):
         return "DROP INDEX %s ON %s;" % (self.quote(name), table._rname)
+
+
+@dialects.register_for(Cubrid)
+class CubridDialect(MySQLDialect):
+    """MySQL dialect, except that CUBRID has ``DEFAULT VALUES``."""
+
+    def insert_empty(self, table):
+        return "INSERT INTO %s DEFAULT VALUES;" % table
 
 # ============================================================
 # Representer
