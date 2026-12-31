@@ -2289,6 +2289,25 @@ class TestDateAndTimes(DALtest):
 
 
 class TestImportExportFields(DALtest):
+    def test_blob_round_trip(self):
+        db = self.connect()
+        db.define_table("tt", Field("aa", "blob"))
+        values = ["caf\u00e9", b"\x00\xff", None]
+        for value in values:
+            db.tt.insert(aa=value)
+
+        stream = StringIO()
+        db.export_to_csv_file(stream)
+        self.assertIn("Y2Fmw6k=", stream.getvalue())
+        self.assertIn("AP8=", stream.getvalue())
+        db(db.tt).delete()
+        stream.seek(0)
+        db.import_from_csv_file(stream)
+        rows = db(db.tt).select(orderby=db.tt.id)
+        self.assertEqual(
+            [to_bytes(row.aa) for row in rows], [to_bytes(value) for value in values]
+        )
+
     def testRun(self):
         db = self.connect()
         db.define_table("person", Field("name"))

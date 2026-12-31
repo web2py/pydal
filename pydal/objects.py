@@ -3650,7 +3650,7 @@ class BasicRows(object):
                     else:
                         value = record[f]
                     if field.type == "blob" and value is not None:
-                        value = base64.b64encode(value)
+                        value = to_native(base64.b64encode(to_bytes(value)))
                     elif represent and field.represent:
                         if field.type.startswith("reference"):
                             if field not in repr_cache:
