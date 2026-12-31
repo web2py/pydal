@@ -83,6 +83,14 @@ class TestQueryBuilder(unittest.TestCase):
         query = builder.parse('id > "5" and id < "10"')
         self.assertEqual(str(query), '(("thing"."id" > 5) AND ("thing"."id" < 10))')
 
+    def test_value_starting_like_an_operator(self):
+        db = DAL("sqlite:memory")
+        db.define_table("thing", Field("name"))
+        builder = QueryBuilder(db.thing)
+        for value in ("india", "lessons", "greaterville", "nullable", "trueman"):
+            query = builder.parse(f"name is {value}")
+            self.assertEqual(str(query), f'("thing"."name" = \'{value}\')')
+
     def test_translations(self):
         db = DAL("sqlite:memory")
         db.define_table("thing", Field("name"))
