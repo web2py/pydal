@@ -10,6 +10,7 @@ import datetime
 import logging
 import math
 import os
+import re
 import signal
 import socket
 import sys
@@ -20,6 +21,7 @@ import traceback
 from pydal import DAL, Field
 from pydal.validators import IS_IN_SET
 
+from ..helpers.classes import ExecutionHandler
 from ..utils import utcnow
 
 
@@ -76,6 +78,38 @@ def get_logger(name, log_format="[%(asctime)s]%(levelname)s %(message)s"):
     handler.setFormatter(logging.Formatter(log_format))
     logger.addHandler(handler)
     return logger
+
+
+REGEX_WRITE = re.compile(
+    r"\s*(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|ALTER|DROP|TRUNCATE)\b"
+    r"|\s*WITH\b.*\b(INSERT|UPDATE|DELETE|MERGE)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def track_writes(db):
+    """Returns a list that holds the SQL writes of db not yet committed"""
+    pending = []
+    driver = db._adapter.driver_io
+
+    class WriteTracker(ExecutionHandler):
+        """Takes note of the statements that change the database"""
+
+        def after_execute(self, command):
+            if REGEX_WRITE.match(str(command)):
+                pending.append(command)
+
+    def clear_after(func):
+        def wrapper():
+            func()
+            pending.clear()
+
+        return wrapper
+
+    db._adapter.execution_handlers.append(WriteTracker)
+    driver.commit = clear_after(driver.commit)
+    driver.rollback = clear_after(driver.rollback)
+    return pending
 
 
 class Scheduler:  # pylint: disable=too-many-instance-attributes
@@ -279,12 +313,33 @@ class Scheduler:  # pylint: disable=too-many-instance-attributes
 
     def safe_exec_child(self, run):
         """Run exec_child in a try check to reconnect/commit/rollback all databases"""
+        # The pool was inherited from the parent process, which still uses
+        # the connections in it: this process must only open its own.
+        self.db._adapter.pool_size = 0
         try:
-            self.db.get_connection_from_pool_or_new()
             self.exec_child(run)
             self.db.recycle_connection_in_pool_or_close("commit")
         except Exception:
+            self.logger.error("run #%i %s\n%s", run.id, run.name, traceback.format_exc())
             self.db.recycle_connection_in_pool_or_close("rollback")
+
+    def _commit_task(self, pending):
+        """
+        Commits what the task left uncommitted and closes the connection, which
+        may have died during a long task. Raises only if writes were lost.
+        """
+        try:
+            self.db.commit()
+        except Exception:
+            if pending:
+                raise
+            self.logger.warning("connection lost during the task, reconnecting")
+        finally:
+            try:
+                self.db._adapter.close("rollback")
+            except Exception:
+                # not even the cursor could be closed, forget about it
+                self.db._adapter.set_connection(None)
 
     def exec_child(self, run):
         """Executes the run, to be called by the child process, any output here goes into log file"""
@@ -297,12 +352,21 @@ class Scheduler:  # pylint: disable=too-many-instance-attributes
         run.update_record(status="running", started_on=started_on, pid=pid)
         db.commit()
         self.logger.info("run started #%i %s", run.id, run.name)
+        # do not keep an idle connection while the task runs, as the server may
+        # drop it if the task is long. A new one opens when db is next used.
+        db._adapter.close()
+        pending = track_writes(db)
         # run the task safely
         try:
             output = self.tasks[run.name](**run.inputs)
             status, tb = "completed", None
         except Exception:
             status, output, tb = "failed", None, traceback.format_exc()
+        try:
+            self._commit_task(pending)
+        except Exception:
+            status, output = "failed", None
+            tb = (tb or "") + traceback.format_exc()
         # record the completion
         completed_on = now()
         # retrieve the log and update the current task

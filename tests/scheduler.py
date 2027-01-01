@@ -8,8 +8,10 @@ import sys
 import tempfile
 import time
 
-from pydal import DAL
+from pydal import DAL, Field
+from pydal._globals import THREAD_LOCAL
 from pydal.backend_base import BaseAdapter
+from pydal.connection import ConnectionPool
 from pydal.tools.scheduler import Scheduler, delta, now
 
 from ._compat import unittest
@@ -71,3 +73,84 @@ class TestScheduler(unittest.TestCase):
             # for run in db(db.task_run).select():
             #     print(run.name, run.status, run.log)
             db.close()
+
+
+@unittest.skipIf(sys.platform == "win32", "signal.SIGCHLD is not available on Windows")
+class TestSchedulerConnection(unittest.TestCase):
+    """The database may drop the connection while a long task runs."""
+
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.db = DAL("sqlite://store.sqlite", folder=self.tempdir.name, pool_size=5)
+        self.scheduler = Scheduler(self.db, folder=self.tempdir.name)
+        self.db.define_table("thing", Field("name"))
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        ConnectionPool.POOLS.pop(self.db._uri, None)
+        BaseAdapter.set_folder("")
+        self.tempdir.cleanup()
+
+    def run_task(self, task):
+        """Runs the task as the child process does, returns its task_run"""
+        self.scheduler.register_task("task", task)
+        run_id = self.scheduler.enqueue_run("task")
+        self.scheduler.safe_exec_child(self.scheduler.next_run())
+        return self.db.task_run[run_id]
+
+    def drop_connection(self):
+        self.db._adapter.connection.close()
+
+    def test_no_connection_held_during_task(self):
+        adapter = self.db._adapter
+
+        def task():
+            return getattr(THREAD_LOCAL, adapter._connection_uname_, None) is None
+
+        run = self.run_task(task)
+        self.assertEqual((run.status, run.output), ("completed", True))
+
+    def test_connection_lost_after_read(self):
+        def task():
+            count = self.db(self.db.thing).count()
+            self.drop_connection()
+            return count
+
+        run = self.run_task(task)
+        self.assertEqual((run.status, run.output), ("completed", 0))
+
+    def test_connection_lost_after_commit(self):
+        def task():
+            self.db.thing.insert(name="a")
+            self.db.commit()
+            self.drop_connection()
+
+        self.assertEqual(self.run_task(task).status, "completed")
+        self.assertEqual(self.db(self.db.thing).count(), 1)
+
+    def test_connection_lost_before_commit(self):
+        def task():
+            self.db.thing.insert(name="a")
+            self.drop_connection()
+
+        run = self.run_task(task)
+        self.assertEqual(run.status, "failed")
+        self.assertIn("<traceback>", run.log)
+        self.assertEqual(self.db(self.db.thing).count(), 0)
+
+    def test_connection_lost_in_failed_task(self):
+        def task():
+            self.drop_connection()
+            return 1 / 0
+
+        run = self.run_task(task)
+        self.assertEqual(run.status, "failed")
+        self.assertIn("ZeroDivisionError", run.log)
+
+    def test_uncommitted_writes_are_committed(self):
+        self.assertEqual(
+            self.run_task(lambda: int(self.db.thing.insert(name="a"))).status,
+            "completed",
+        )
+        self.assertEqual(self.db(self.db.thing).count(), 1)
