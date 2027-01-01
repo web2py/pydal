@@ -1,6 +1,6 @@
 import unittest
 
-from pydal import DAL, Field, QueryBuilder
+from pydal import DAL, Field, QueryBuilder, QueryParseError
 
 
 class TestQueryBuilder(unittest.TestCase):
@@ -113,3 +113,22 @@ class TestQueryBuilder(unittest.TestCase):
         builder = QueryBuilder(db.thing, field_aliases={"Nome": "name"})
         query = builder.parse("Nome is Chair")
         self.assertEqual(str(query), '("thing"."name" = \'Chair\')')
+
+    def test_trailing_text_is_not_ignored(self):
+        db = DAL("sqlite:memory")
+        db.define_table("thing", Field("name"), Field("price", "integer"))
+        db.thing.insert(name="Chair", price=10)
+        db.thing.insert(name="Table", price=50)
+        builder = QueryBuilder(db.thing)
+        for text in (
+            "(price > 20) && (price < 40)",
+            "price > 20, name == Table",
+            "(price > 20) (name == Table)",
+            "price > 20 )",
+            "(price > 20, name == Table) or name == Chair",
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(QueryParseError):
+                    builder.parse(text)
+        query = builder.parse("price > 20 and name == Table   ")
+        self.assertEqual([row.name for row in db(query).select()], ["Table"])
