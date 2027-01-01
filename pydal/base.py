@@ -779,26 +779,31 @@ class DAL(Serializable, BasicStorage, metaclass=MetaDAL):
     def smart_query(self, fields, text):
         return Set(self, smart_query(fields, text))
 
-    def __call__(self, query=None, ignore_common_filters=None):
-        return self.where(query, ignore_common_filters)
+    def __call__(self, query=None, ignore_common_filters=None, trusted=False):
+        return self.where(query, ignore_common_filters, trusted)
 
-    def where(self, query=None, ignore_common_filters=None):
+    def where(self, query=None, ignore_common_filters=None, trusted=False):
         """
         Wrap a query into a ``Set``.
 
         ``query`` is normally a pydal ``Query``, but ``where`` also
         accepts a ``Table`` (treated as ``table.id > 0``) or a ``Field``
         (treated as ``field != None``) for ergonomic convenience.
+
+        A dictionary from ``Query.as_dict`` works, too. ``trusted=True``
+        accepts raw SQL in it, and lets it turn off the common filters.
         """
         if isinstance(query, Table):
             query = self._adapter.id_query(query)
         elif isinstance(query, Field):
             query = query != None  # noqa: E711
-        elif isinstance(query, dict):
+        elif isinstance(query, dict) and trusted:
             icf = query.get("ignore_common_filters")
             if icf:
                 ignore_common_filters = icf
-        return Set(self, query, ignore_common_filters=ignore_common_filters)
+        return Set(
+            self, query, ignore_common_filters=ignore_common_filters, trusted=trusted
+        )
 
     def commit(self) -> None:
         """COMMIT the current transaction and forget per-transaction aliases."""
