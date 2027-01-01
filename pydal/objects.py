@@ -2857,13 +2857,19 @@ class Query(Serializable):
         query representation. Can be used with json/xml services
         for client-side db I/O
 
+        ``db(d)`` turns the dictionary into a query again. See
+        ``Set.parse`` for the parts that need ``trusted=True``.
+
+        An operand that has no place in a dictionary, such as bytes or a
+        subquery, raises a ``TypeError``.
+
         Example:
             Usage::
 
                 q = db.auth_user.id != 0
                 q.as_dict(flat=True)
                 {
-                "op": "NE",
+                "op": "ne",
                 "first":{
                     "tablename": "auth_user",
                     "fieldname": "id"
@@ -2884,40 +2890,157 @@ class Query(Serializable):
             bool,
         )
 
+        def operand(v, field_type=None):
+            if isinstance(v, Field):
+                return {"tablename": v._tablename, "fieldname": v.name}
+            if isinstance(v, (Query, Expression)):
+                return loop(v.__dict__)
+            if isinstance(v, Row) and v.get("id") is not None:
+                return int(v["id"])
+            if isinstance(v, (list, tuple, set, frozenset)):
+                items = [operand(item, field_type) for item in v]
+                return tuple(items) if isinstance(v, tuple) else items
+            if isinstance(v, (datetime.date, datetime.time)):
+                return _date_as_str(v, field_type)
+            if isinstance(v, decimal.Decimal):
+                return str(v)
+            # with these keys, the value of a json field would be taken as an operand
+            is_value = not (isinstance(v, dict) and ("op" in v or "tablename" in v))
+            if isinstance(v, SERIALIZABLE_TYPES) and is_value:
+                return v
+            raise TypeError("This can't be a part of a query as a dictionary: %r" % (v,))
+
         def loop(d):
             newd = dict()
             for k, v in d.items():
-                if k in ("first", "second"):
-                    if isinstance(v, self.__class__):
-                        newd[k] = loop(v.__dict__)
-                    elif isinstance(v, Field):
-                        newd[k] = {"tablename": v._tablename, "fieldname": v.name}
-                    elif isinstance(v, Expression):
-                        newd[k] = loop(v.__dict__)
-                    elif isinstance(v, SERIALIZABLE_TYPES):
-                        newd[k] = v
-                    elif isinstance(
-                        v, (datetime.date, datetime.time, datetime.datetime)
-                    ):
-                        newd[k] = str(v)
+                if k == "first":
+                    newd[k] = operand(v)
+                elif k == "second":
+                    newd[k] = operand(v, getattr(d["first"], "type", None))
+                elif k == "optional_args":
+                    newd[k] = {name: operand(arg) for name, arg in v.items()}
                 elif k == "op":
-                    if callable(v):
-                        newd[k] = v.__name__
-                    elif isinstance(v, str):
-                        newd[k] = v
-                    else:
-                        pass  # not callable or string
+                    newd[k] = v.__name__ if callable(v) else operand(v)
                 elif isinstance(v, SERIALIZABLE_TYPES):
-                    if isinstance(v, dict):
-                        newd[k] = loop(v)
-                    else:
-                        newd[k] = v
+                    newd[k] = v
             return newd
 
         if flat:
             return loop(self.__dict__)
         else:
             return self.__dict__
+
+
+def _date_as_str(value, field_type):
+    """Write a date or a time in the same way as in the SQL for a field of this type."""
+    if isinstance(value, datetime.time):
+        return value.isoformat()[:10] if field_type == "time" else str(value)
+    if field_type == "date":
+        return value.isoformat()[:10]
+    if field_type == "datetime":
+        # a date gets the time 00:00:00
+        return (str(value) + " 00:00:00")[:19]
+    return str(value)
+
+
+# The names in ``Query.as_dict`` are the ones of the dialect methods. Before there were
+# dialects, they were in upper case, and these had other names, too.
+_OLD_OPERATOR_NAMES = {
+    "AND": "_and",
+    "OR": "_or",
+    "NOT": "_not",
+    "GE": "gte",
+    "LE": "lte",
+}
+
+_EXTRACT_METHODS = {
+    "year": "year",
+    "month": "month",
+    "day": "day",
+    "hour": "hour",
+    "minute": "minutes",
+    "second": "seconds",
+}
+
+_AGGREGATE_METHODS = {
+    "ABS": "abs",
+    "AVG": "avg",
+    "MAX": "max",
+    "MIN": "min",
+    "SUM": "sum",
+}
+
+
+def _get_escape(args):
+    """Get the ``escape`` of LIKE, which goes into the query without quoting."""
+    escape = args.get("escape")
+    if escape is None:
+        return None
+    if not isinstance(escape, str) or len(escape) != 1 or escape == "'":
+        raise SyntaxError("Invalid escape: %r" % (escape,))
+    return escape
+
+
+def _get_list(values):
+    """Only a list has several values. Going through a field would never end."""
+    if not isinstance(values, (list, tuple)):
+        raise SyntaxError("A list is needed, not %s" % type(values).__name__)
+    return values
+
+
+def _get_method(expression, methods, name):
+    """Get the method for a part of a date or for a function like MAX."""
+    if not isinstance(name, str) or name not in methods:
+        raise SyntaxError("This isn't one of %s" % ", ".join(methods))
+    return getattr(expression, methods[name])
+
+
+# How ``Set.build`` gets from the name of an operator, its operands, and its optional
+# arguments back to the query. The dictionary can come from a client, so this goes
+# through the public methods: they check the operands and set the type that is used to
+# quote them. Operators that take a piece of SQL, such as ``cast``, are left out.
+# ``escape`` is the only argument that they don't quote.
+_OPERATORS = {
+    "eq": lambda first, second, args: first == second,
+    "ne": lambda first, second, args: first != second,
+    "lt": lambda first, second, args: first < second,
+    "lte": lambda first, second, args: first <= second,
+    "gt": lambda first, second, args: first > second,
+    "gte": lambda first, second, args: first >= second,
+    "like": lambda first, second, args: first.like(second, escape=_get_escape(args)),
+    "ilike": lambda first, second, args: first.ilike(second, escape=_get_escape(args)),
+    "regexp": lambda first, second, args: first.regexp(
+        second, match_parameter=args.get("match_parameter")
+    ),
+    "startswith": lambda first, second, args: first.startswith(second),
+    "endswith": lambda first, second, args: first.endswith(second),
+    "contains": lambda first, second, args: first.contains(
+        second, case_sensitive=args.get("case_sensitive", False)
+    ),
+    "belongs": lambda first, second, args: first.belongs(
+        second if isinstance(second, RawSQL) else _get_list(second)
+    ),
+    "add": lambda first, second, args: first + second,
+    "sub": lambda first, second, args: first - second,
+    "mul": lambda first, second, args: first * second,
+    "div": lambda first, second, args: first / second,
+    "mod": lambda first, second, args: first % second,
+    "lower": lambda first, second, args: first.lower(),
+    "upper": lambda first, second, args: first.upper(),
+    "length": lambda first, second, args: first.len(),
+    "replace": lambda first, second, args: first.replace(*_get_list(second)),
+    "coalesce": lambda first, second, args: first.coalesce(*_get_list(second)),
+    "coalesce_zero": lambda first, second, args: first.coalesce_zero(),
+    "epoch": lambda first, second, args: first.epoch(),
+    "extract": lambda first, second, args: _get_method(
+        first, _EXTRACT_METHODS, second
+    )(),
+    "aggregate": lambda first, second, args: _get_method(
+        first, _AGGREGATE_METHODS, second
+    )(),
+}
+
+_UNARY_OPERATORS = ("lower", "upper", "length", "coalesce_zero", "epoch")
 
 
 class Set(Serializable):
@@ -2942,14 +3065,14 @@ class Set(Serializable):
 
     """
 
-    def __init__(self, db, query, ignore_common_filters=None):
+    def __init__(self, db, query, ignore_common_filters=None, trusted=False):
         self.db = db
         self._db = db  # for backward compatibility
         self.dquery = None
 
         # if query is a dict, parse it
         if isinstance(query, dict):
-            query = self.parse(query)
+            query = self.parse(query, trusted=trusted)
 
         if (
             ignore_common_filters is not None
@@ -3050,97 +3173,79 @@ class Set(Serializable):
         else:
             return self.__dict__
 
-    def parse(self, dquery):
-        """Experimental: Turn a dictionary into a Query object"""
+    def parse(self, dquery, trusted=False):
+        """Experimental: Turn a dictionary into a Query object
+
+        The dictionary comes from ``Query.as_dict`` or ``Query.as_json``, or
+        from a client. Its operands are values, fields and the operators in
+        ``_OPERATORS``; anything else raises a ``SyntaxError``.
+
+        With ``trusted=True``, also an operator that is a piece of SQL is
+        accepted, and the dictionary can turn off the common filters with
+        ``ignore_common_filters``. Use it only for your own dictionaries.
+        """
         self.dquery = dquery
-        return self.build(self.dquery)
+        return self.build(self.dquery, trusted=trusted)
 
-    def build(self, d):
+    def build(self, d, trusted=False):
         """Experimental: see .parse()"""
-        op, first, second = (d["op"], d["first"], d.get("second", None))
-        left = right = built = None
+        try:
+            return self._build(d, trusted)
+        except (LookupError, TypeError, ValueError, AttributeError, RuntimeError) as e:
+            raise SyntaxError("Invalid query: %s" % e) from e
 
-        if op in ("AND", "OR"):
-            if not (type(first), type(second)) == (dict, dict):
+    def _build(self, d, trusted):
+        op, first, second = d["op"], d["first"], d.get("second")
+        args = d.get("optional_args") or {}
+        name = _OLD_OPERATOR_NAMES.get(op, op.lower())
+
+        if name in ("_and", "_or"):
+            first = self._build_operand(first, trusted)
+            second = self._build_operand(second, trusted)
+            if not all(isinstance(q, (Query, Expression)) for q in (first, second)):
                 raise SyntaxError("Invalid AND/OR query")
-            if op == "AND":
-                built = self.build(first) & self.build(second)
-            else:
-                built = self.build(first) | self.build(second)
-        elif op == "NOT":
+            dialect = self.db._adapter.dialect
+            built = Query(self.db, getattr(dialect, name), first, second)
+        elif name == "_not":
             if first is None:
                 raise SyntaxError("Invalid NOT query")
-            built = ~self.build(first)  # pylint: disable=invalid-unary-operand-type
+            built = ~self._build(first, trusted)
+        elif name in _OPERATORS:
+            first = self._build_operand(first, trusted)
+            if not isinstance(first, Expression):
+                raise SyntaxError("Invalid %s: %r" % (op, first))
+            # without this check, it would be a comparison with NULL
+            if "second" not in d and name not in _UNARY_OPERATORS:
+                raise SyntaxError("Invalid %s: no second operand" % op)
+            second = self._build_operand(second, trusted)
+            built = _OPERATORS[name](first, second, args)
+        # expression as string
+        elif first or second:
+            raise SyntaxError("Operator not supported: %s" % op)
+        elif trusted:
+            built = Expression(self.db, op, type=d.get("type"))
         else:
-            # normal operation (GT, EQ, LT, ...)
-            for k, v in {"left": first, "right": second}.items():
-                if isinstance(v, dict) and v.get("op"):
-                    v = self.build(v)
-                if isinstance(v, dict) and ("tablename" in v):
-                    v = self.db[v["tablename"]][v["fieldname"]]
-                if k == "left":
-                    left = v
-                else:
-                    right = v
+            raise SyntaxError("SQL is only accepted with trusted=True: %s" % op)
 
-            if hasattr(self.db._adapter, op):
-                opm = getattr(self.db._adapter, op)
-
-            if op == "EQ":
-                built = left == right
-            elif op == "NE":
-                built = left != right
-            elif op == "GT":
-                built = left > right
-            elif op == "GE":
-                built = left >= right
-            elif op == "LT":
-                built = left < right
-            elif op == "LE":
-                built = left <= right
-            elif op in ("JOIN", "LEFT_JOIN", "RANDOM", "ALLOW_NULL"):
-                built = Expression(self.db, opm)
-            elif op in (
-                "LOWER",
-                "UPPER",
-                "EPOCH",
-                "PRIMARY_KEY",
-                "COALESCE_ZERO",
-                "RAW",
-                "INVERT",
-            ):
-                built = Expression(self.db, opm, left)
-            elif op in (
-                "COUNT",
-                "EXTRACT",
-                "AGGREGATE",
-                "SUBSTRING",
-                "REGEXP",
-                "LIKE",
-                "ILIKE",
-                "STARTSWITH",
-                "ENDSWITH",
-                "ADD",
-                "SUB",
-                "MUL",
-                "DIV",
-                "MOD",
-                "AS",
-                "ON",
-                "COMMA",
-                "NOT_NULL",
-                "COALESCE",
-                "CONTAINS",
-                "BELONGS",
-            ):
-                built = Expression(self.db, opm, left, right)
-            # expression as string
-            elif not (left or right):
-                built = Expression(self.db, op)
-            else:
-                raise SyntaxError("Operator not supported: %s" % op)
-
+        if trusted and isinstance(built, Query) and d.get("ignore_common_filters"):
+            built.ignore_common_filters = True
         return built
+
+    def _build_operand(self, value, trusted):
+        if isinstance(value, (list, tuple)):
+            return [self._build_operand(item, trusted) for item in value]
+        if isinstance(value, dict):
+            if "op" in value:
+                return self._build(value, trusted)
+            if "tablename" in value:
+                tablename, fieldname = value["tablename"], value["fieldname"]
+                # other names are methods, and a number would load a record
+                if tablename not in self.db.tables:
+                    raise SyntaxError("Invalid table: %r" % (tablename,))
+                if fieldname not in self.db[tablename].fields:
+                    raise SyntaxError("Invalid field: %r" % (fieldname,))
+                return self.db[tablename][fieldname]
+        return value
 
     def isempty(self):
         return not self.select(limitby=(0, 1), orderby_on_limitby=False)
