@@ -302,6 +302,21 @@ class SQLCompiler:
                 j for j in n.joins
                 if _effective(j.target) not in parent_scope
             )
+            if not active_sources and not active_joins:
+                # Every table is also in the outer query. There would be
+                # nothing to select from, so this subquery can only mean
+                # its own instance of those tables.
+                active_sources, active_joins = n.sources, n.joins
+            elif not active_sources:
+                # The anchor table was dropped: FROM must start with a
+                # table, and only a cross-joined one can take its place.
+                if active_joins[0].kind != "cross":
+                    raise SyntaxError(
+                        "The subquery joins to a table of the outer query; "
+                        "use correlated=False if it does not depend on it"
+                    )
+                active_sources = (active_joins[0].target,)
+                active_joins = active_joins[1:]
 
         # Push this Select's effective-name scope so nested SELECTs see it.
         my_scope = set(parent_scope)
@@ -500,7 +515,7 @@ class SQLCompiler:
         outer = set()
         for s in n.query.sources:
             if isinstance(s, ast.TableRef):
-                outer.add(s.name)
+                outer.add(s.alias or s.name)
         self._scope_stack.append(frozenset(outer))
         try:
             inner = n.query
@@ -748,12 +763,15 @@ class SQLCompiler:
         # ``(left IN ((SELECT ...)))`` by inlining the SELECT body
         # directly inside the IN parens.
         if len(n.values) == 1 and isinstance(n.values[0], ast.Select):
+            # Visit in SQL order: parameters bind by position.
+            expr = self.visit(n.expr)
             sub = self._compile_select_body(n.values[0])
             if sub.endswith(";"):
                 sub = sub[:-1]
-            return "(%s IN (%s))" % (self.visit(n.expr), sub)
+            return "(%s IN (%s))" % (expr, sub)
+        expr = self.visit(n.expr)
         items = ",".join(self.visit(v) for v in n.values)
-        return "(%s IN (%s))" % (self.visit(n.expr), items)
+        return "(%s IN (%s))" % (expr, items)
 
     # ================================================================== ops
     # Comparisons, logical, arithmetic, ordering, null-predicates.

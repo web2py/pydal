@@ -1439,7 +1439,8 @@ class Select(BasicStorage):
 
     def __call__(self):
         adapter = self._db._adapter
-        colnames, sql = self._compile()
+        # executed as is, so values can be bound instead of inlined
+        colnames, sql = self._select_wcols()
         cache = self._attributes.get("cache", None)
         if cache and self._attributes.get("cacheable", False):
             return adapter._cached_select(
@@ -1477,18 +1478,25 @@ class Select(BasicStorage):
             raise SyntaxError("Subselect must be aliased for use in a JOIN")
         return Expression(self._db, self._db._adapter.dialect.on, self, query)
 
+    def _select_wcols(self, outer_scoped=[], cte_collector=None):
+        attributes = self._attributes.copy()
+        attributes["outer_scoped"] = outer_scoped
+        attributes["cte_collector"] = cte_collector
+        attributes.pop("cte", None)
+        return self._db._adapter._select_wcols(
+            self._query, self._qfields, **attributes
+        )
+
     def _compile(self, outer_scoped=[], with_alias=False, cte_collector=None):
+        """
+        Return (colnames, sql), with the values inline in the SQL: callers
+        embed it in the SQL of another query, which drops bound parameters.
+        """
         if not self._correlated:
             outer_scoped = []
         if outer_scoped or not self._sql_cache:
-            adapter = self._db._adapter
-            attributes = self._attributes.copy()
-            attributes["outer_scoped"] = outer_scoped
-            attributes["cte_collector"] = cte_collector
-            attributes.pop("cte", None)
-            colnames, sql = adapter._select_wcols(
-                self._query, self._qfields, **attributes
-            )
+            with self._db._adapter.inline_sql():
+                colnames, sql = self._select_wcols(outer_scoped, cte_collector)
             # Do not cache when the query may depend on external tables
             if not outer_scoped:
                 self._colnames_cache, self._sql_cache = colnames, sql
