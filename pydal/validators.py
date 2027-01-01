@@ -3813,7 +3813,7 @@ class IS_TIME(Validator):
 
     """
 
-    REGEX_TIME = "((?P<h>[0-9]+))([^0-9 ]+(?P<m>[0-9 ]+))?([^0-9ap ]+(?P<s>[0-9]*))?((?P<d>[ap]m))?"
+    REGEX_TIME = "((?P<h>[0-9]+))([^0-9 ]+(?P<m>[0-9 ]+))?([^0-9ap ]+(?P<s>[0-9]*))? *((?P<d>[ap]m))?"
 
     def __init__(
         self, error_message="Enter time as hh:mm:ss (seconds, am, pm optional)"
