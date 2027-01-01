@@ -2300,6 +2300,21 @@ class TestImportExportIdGaps(DALtest):
         assert [r.id for r in db(db.person).select(orderby=db.person.id)] == [id1, id3]
         assert db(db.person.id == db.pet.friend).count() == 2
 
+    def test_import_with_id_map_and_validate_maps_ids(self):
+        db = self.connect()
+        self._define_tables(db)
+        db.person.insert(name="other")
+        id_map = {}
+        for table, data in (
+            (db.person, "id,name\n11,a\n13,c\n"),
+            (db.pet, "id,friend\n1,11\n2,13\n"),
+        ):
+            table.import_from_csv_file(StringIO(data), id_map=id_map, validate=True)
+        people = {r.name: r.id for r in db(db.person).select()}
+        assert id_map["person"] == {11: people["a"], 13: people["c"]}
+        friends = [r.friend for r in db(db.pet).select(orderby=db.pet.id)]
+        assert friends == [people["a"], people["c"]]
+
     def test_import_with_unique_as_first_column(self):
         db = self.connect()
         self._define_tables(db, with_uuid=True)
