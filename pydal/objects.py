@@ -2985,12 +2985,7 @@ class Set(Serializable):
         # Both require inline SQL — a ParamSQL would lose its bound
         # params on the first slice. We force inline mode for the
         # duration of this call regardless of the compiler's default.
-        compiler = adapter.compiler
-        saved = None
-        if compiler is not None and getattr(compiler, "parameterize", False):
-            saved = compiler.parameterize
-            compiler.parameterize = False
-        try:
+        with adapter.inline_sql():
             tablenames = adapter.tables(
                 self.query,
                 attributes.get("join", None),
@@ -3002,9 +2997,6 @@ class Set(Serializable):
             sql = adapter._select(self.query, fields, attributes)
             # mark it as SQL, so that ``belongs`` takes it as a subquery
             return RawSQL(sql) if isinstance(sql, str) else sql
-        finally:
-            if saved is not None:
-                compiler.parameterize = saved
 
     def subselect(self, *fields, **attributes):
         """Build an AST-native subquery (the recommended new way).

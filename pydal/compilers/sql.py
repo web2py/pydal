@@ -15,6 +15,8 @@ that responsibility into the compiler itself (or a dedicated Renderer).
 from __future__ import annotations
 
 import datetime as _datetime
+import threading
+from contextlib import contextmanager
 from typing import Any, Callable, List, Optional, Tuple
 
 from .. import ast
@@ -155,19 +157,53 @@ class SQLCompiler:
             self.parameterize = parameterize
         if placeholder_style is not None:
             self.placeholder_style = placeholder_style
-        # Per-compile context. ``None`` means inline mode (no binding);
-        # a Ctx instance means we're inside a parameterized compile.
-        self._ctx: Optional[Ctx] = None
-        # Stack of parent-Select tablename scopes — populated when one
-        # SELECT body is recursively compiled inside another (e.g. via
-        # ``belongs(set.subselect(...))``). Lets correlated subqueries
-        # prune outer-scoped tables from their own FROM clause.
-        self._scope_stack: list = []
+        # State of the compile in progress. One compiler is shared by all
+        # the threads that use the adapter, so this must be per thread:
+        # otherwise concurrent queries bind each other's values.
+        self._local = threading.local()
+
+    @property
+    def _ctx(self) -> Optional[Ctx]:
+        """
+        Per-compile context. ``None`` means inline mode (no binding);
+        a Ctx instance means we're inside a parameterized compile.
+        """
+        return getattr(self._local, "ctx", None)
+
+    @_ctx.setter
+    def _ctx(self, ctx: Optional[Ctx]) -> None:
+        self._local.ctx = ctx
+
+    @property
+    def _scope_stack(self) -> list:
+        """
+        Stack of parent-Select tablename scopes — populated when one
+        SELECT body is recursively compiled inside another (e.g. via
+        ``belongs(set.subselect(...))``). Lets correlated subqueries
+        prune outer-scoped tables from their own FROM clause.
+        """
+        if not hasattr(self._local, "scope_stack"):
+            self._local.scope_stack = []
+        return self._local.scope_stack
+
+    @contextmanager
+    def inline(self):
+        """
+        Emit plain SQL, without bound parameters, for the duration of the
+        block and in the current thread only. For callers that embed the
+        result in a larger SQL string, which would lose the parameters.
+        """
+        saved = getattr(self._local, "inline", False)
+        self._local.inline = True
+        try:
+            yield
+        finally:
+            self._local.inline = saved
 
     # ------------------------------------------------------------------ entry
 
     def _begin(self) -> Optional[Ctx]:
-        if not self.parameterize:
+        if not self.parameterize or getattr(self._local, "inline", False):
             return None
         ctx = Ctx(self.placeholder_style)
         self._ctx = ctx

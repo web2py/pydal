@@ -727,6 +727,15 @@ class BaseAdapter(ConnectionPool, metaclass=AdapterMeta):
         except (ImportError, ValueError):
             self.compiler = None
 
+    @contextmanager
+    def inline_sql(self):
+        """Within the block, this thread generates SQL without bound parameters."""
+        if self.compiler is None:
+            yield
+        else:
+            with self.compiler.inline():
+                yield
+
     def _initialize_(self):
         self._find_work_folder()
 
