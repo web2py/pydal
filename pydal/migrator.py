@@ -488,6 +488,23 @@ class Migrator:
                 keys.append(key)
         new_add = self.dialect.concat_add(table_rname)
 
+        def copied_column(key):
+            """
+            The type of a new column that existing values are copied into, and
+            the statements to run after the copy. The column starts out empty
+            in every row, which PostgreSQL refuses for a NOT NULL one, so
+            there the constraint is added last.
+            """
+            tt = sql_fields_aux[key]["sql"]
+            finish = []
+            if self.dbengine == "postgres" and sql_fields[key]["notnull"]:
+                tt = tt.replace(" NOT NULL", "", 1)
+                finish.append(
+                    "ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;"
+                    % (table_rname, sql_fields[key]["rname"])
+                )
+            return tt.replace(", ", new_add), finish
+
         metadata_change = False
         sql_fields_current = copy.copy(sql_fields_old)
         for key in keys:
@@ -553,7 +570,7 @@ class Migrator:
                 != sql_fields_old[key]["raw_rname"].lower()
             ):
                 sql_fields_current[key] = sql_fields[key]
-                tt = sql_fields_aux[key]["sql"].replace(", ", new_add)
+                tt, finish = copied_column(key)
                 query = [
                     "ALTER TABLE %s ADD %s %s;"
                     % (table_rname, sql_fields[key]["rname"], tt),
@@ -564,7 +581,7 @@ class Migrator:
                         sql_fields_old[key]["rname"],
                     ),
                     drop_expr % (table_rname, sql_fields_old[key]["rname"]),
-                ]
+                ] + finish
                 metadata_change = True
             elif (
                 sql_fields[key]["sql"] != sql_fields_old[key]["sql"]
@@ -574,7 +591,7 @@ class Migrator:
                 and not sql_fields[key]["type"].startswith("id")
             ):
                 sql_fields_current[key] = sql_fields[key]
-                tt = sql_fields_aux[key]["sql"].replace(", ", new_add)
+                tt, finish = copied_column(key)
                 key_tmp = self.dialect.quote(key + "__tmp")
                 query = [
                     "ALTER TABLE %s ADD %s %s;" % (table_rname, key_tmp, tt),
@@ -586,7 +603,7 @@ class Migrator:
                     "UPDATE %s SET %s=%s;"
                     % (table_rname, sql_fields[key]["rname"], key_tmp),
                     drop_expr % (table_rname, key_tmp),
-                ]
+                ] + finish
                 metadata_change = True
             elif sql_fields[key] != sql_fields_old[key]:
                 sql_fields_current[key] = sql_fields[key]

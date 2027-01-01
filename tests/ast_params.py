@@ -270,7 +270,7 @@ class TestAstParamCompilation(unittest.TestCase):
             sql = self.db(self.db.t.name == "50%")._select(self.db.t.id)
         finally:
             self.db._adapter.compiler = original
-        self.assertIs(type(sql), str)
+        self.assertIsInstance(sql, str)
         self.assertNotIsInstance(sql, ParamSQL)
         self.assertIn("'50%'", sql)
         self.assertTrue(compiler.parameterize)

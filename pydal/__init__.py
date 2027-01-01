@@ -16,7 +16,7 @@ See ``README.md`` for the full API tour.
 __version__ = "20270101.0"
 
 from .base import DAL
-from .helpers.classes import SQLCustomType
+from .helpers.classes import RawSQL, SQLCustomType
 from .helpers.methods import geoLine, geoPoint, geoPolygon
 from .objects import Field
 from .querybuilder import QueryBuilder, QueryParseError
@@ -24,6 +24,7 @@ from .querybuilder import QueryBuilder, QueryParseError
 __all__ = [
     "DAL",
     "Field",
+    "RawSQL",
     "SQLCustomType",
     "QueryBuilder",
     "QueryParseError",

@@ -11,7 +11,7 @@ from datetime import date, datetime
 from os.path import join as pjoin
 from time import mktime
 
-from ..backend_base import adapters
+from ..backend_base import adapters, with_connection_or_raise
 from ..backend_base import SQLAdapter
 
 
@@ -40,6 +40,8 @@ class SQLite(SQLAdapter):
 
     dbengine = "sqlite"
     drivers = ("sqlite2", "sqlite3")
+    # not in SQL: ``select`` takes the write lock itself, see ``_lock_for_update``
+    can_select_for_update = None
 
     def _initialize_(self):
         self.pool_size = 0
@@ -109,8 +111,23 @@ class SQLite(SQLAdapter):
 
     def select(self, query, fields, attributes):
         if attributes.get("for_update", False) and "cache" not in attributes:
-            self.execute("BEGIN IMMEDIATE TRANSACTION;")
+            self._lock_for_update()
         return super(SQLite, self).select(query, fields, attributes)
+
+    def iterselect(self, query, fields, attributes):
+        if attributes.get("for_update", False):
+            self._lock_for_update()
+        return super(SQLite, self).iterselect(query, fields, attributes)
+
+    @with_connection_or_raise
+    def _lock_for_update(self):
+        """
+        Stand in for ``FOR UPDATE``, which SQLite lacks, by taking the write
+        lock of the database until the next commit or rollback. An open
+        transaction is left as it is: SQLite has no nested ones.
+        """
+        if not self.connection.in_transaction:
+            self.execute("BEGIN IMMEDIATE TRANSACTION;")
 
     def delete(self, table, query):
         db = self.db

@@ -550,6 +550,19 @@ sub = db(db.thing.color == "red")._select(db.thing.owner_id)
 db(db.person.id.belongs(sub)).select()
 ```
 
+`belongs` refuses a plain string, because it would end up in the query as
+SQL. If you wrote the SQL yourself, say so with `RawSQL`; never do this
+with anything that comes from a user:
+
+```python
+from pydal import RawSQL
+db(db.person.id.belongs(RawSQL("SELECT owner_id FROM my_view"))).select()
+```
+
+Strings given to `orderby`, `groupby` and `having` are also used as SQL, as
+they are. Do not pass user input there: look up a field instead, for example
+`orderby=db.person[name] if name in db.person.fields else None`.
+
 `nested_select` is also the way to use a SELECT as a join source —
 give it an alias with `.with_alias(name)` and use it like a table:
 

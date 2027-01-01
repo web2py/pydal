@@ -51,6 +51,7 @@ from .helpers.classes import (
     BasicStorage,
     MethodAdder,
     OpRow,
+    RawSQL,
     Reference,
     Serializable,
     SQLCallableList,
@@ -1894,10 +1895,13 @@ class Expression(object):
            field.belongs(query)
            field.belongs(set.subselect(field))  # AST-native, recommended
            field.belongs(set.nested_select(field))  # legacy Select object
+           field.belongs(set._select(field))  # SQL text
+           field.belongs(RawSQL("SELECT ..."))  # your own, trusted SQL
 
         Does NOT accept:
 
                field.belongs(1)
+               field.belongs("SELECT ...")  # a plain string may be user input
 
         If the set you want back includes `None` values, you can do::
 
@@ -1913,7 +1917,13 @@ class Expression(object):
             return Query(self.db, self._dialect.belongs, self, value)
         if isinstance(value, Query):
             value = db(value)._select(value.first._table._id)
-        elif not isinstance(value, (Select, str)):
+        elif isinstance(value, str) and not isinstance(value, RawSQL):
+            # It would end up in the query as SQL, unescaped.
+            raise TypeError(
+                "belongs() does not accept a plain string: pass a list of values, "
+                "a subquery, or pydal.RawSQL(...) for SQL that you trust"
+            )
+        elif not isinstance(value, (Select, RawSQL)):
             value = sorted(value, key=lambda v: (v is None, v))
             if kwattr.get("null") and None in value:
                 value = [v for v in value if v is not None]
@@ -2989,7 +2999,9 @@ class Set(Serializable):
                 attributes.get("groupby", None),
             )
             fields = adapter.expand_all(fields, tablenames)
-            return adapter._select(self.query, fields, attributes)
+            sql = adapter._select(self.query, fields, attributes)
+            # mark it as SQL, so that ``belongs`` takes it as a subquery
+            return RawSQL(sql) if isinstance(sql, str) else sql
         finally:
             if saved is not None:
                 compiler.parameterize = saved

@@ -2196,7 +2196,7 @@ class SQLDialect(CommonDialect):
         ftype = first.type
         first = self.expand(first, query_env=query_env)
         if isinstance(second, str):
-            return "(%s IN (%s))" % (first, second[:-1])
+            return "(%s IN (%s))" % (first, second[:-1] if second[-1:] == ";" else second)
         elif isinstance(second, Select):
             if len(second._qfields) != 1:
                 raise ValueError("Subquery in belongs() must select exactly 1 column")
@@ -2919,6 +2919,9 @@ class SQLRepresenter(BaseRepresenter):
             return self._custom_type(obj, field_type)
         if obj == "" and not field_type[:2] in ("st", "te", "js", "pa", "up"):
             return "NULL"
+        if obj is None:
+            # NULL for every type, rendered by ``_none``
+            return None
         r = self.exceptions(obj, field_type)
         return r
 

@@ -506,7 +506,9 @@ def set_to_select(
         orderby=ast_orderby,
         limit=tuple(limitby) if limitby else None,
         distinct=ast_distinct,
-        for_update=bool(attrs.get("for_update")),
+        for_update=bool(
+            attrs.get("for_update") and db._adapter.can_select_for_update
+        ),
         with_cte=ctes,
         correlated=bool(correlated_flag),
         outer_scope=tuple(attrs.get("outer_scoped") or ()),

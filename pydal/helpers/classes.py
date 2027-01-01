@@ -5,6 +5,7 @@ Bespoke container classes used across pydal.
 
 Public surface:
 
+* ``RawSQL`` — marks a string as trusted SQL for ``Field.belongs``.
 * ``BasicStorage`` — dict-with-attribute-access base used by ``Row``,
   ``Table``, ``Select``, etc.
 * ``OpRow`` — preserves ``(field, value)`` pairs for
@@ -45,6 +46,20 @@ from typing import Any, Callable, Optional, Set
 from .._globals import THREAD_LOCAL
 from ..utils import to_bytes
 from .serializers import serializers
+
+
+class RawSQL(str):
+    """
+    A string of SQL that the application vouches for.
+
+    ``Set._select`` returns one, which is how ``Field.belongs`` can tell a
+    subquery from a plain string that may hold user input. Wrap your own SQL
+    in it to use it there, but never anything that comes from a user::
+
+        db.thing.id.belongs(RawSQL("SELECT thing_id FROM my_view"))
+
+    Slicing or concatenating gives back a plain ``str``.
+    """
 
 
 class cachedprop:
