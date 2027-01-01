@@ -13,7 +13,7 @@ Public API exposed at the package root:
 See ``README.md`` for the full API tour.
 """
 
-__version__ = "20261231.0"
+__version__ = "20261231.1"
 
 from .base import DAL
 from .helpers.classes import SQLCustomType
