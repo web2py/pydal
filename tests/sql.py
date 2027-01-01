@@ -4,6 +4,7 @@ Basic unit tests
 """
 
 import datetime
+import decimal
 import glob
 import json
 import os
@@ -3973,6 +3974,129 @@ class TestSerializers(DALtest):
             self.assertEqual(
                 getattr(rows, method)(), getattr(rowsI, method)(), "failed %s" % method
             )
+
+
+class TestQueryFromDict(DALtest):
+    """A query can be stored with as_dict() or as_json() and loaded again. Issue #530"""
+
+    def define(self):
+        db = self.connect()
+        db.define_table(
+            "tt",
+            Field("name"),
+            Field("num", "integer"),
+            Field("price", "decimal(10,2)"),
+            Field("born", "date"),
+            Field("seen", "datetime"),
+        )
+        for i, name in enumerate(["Chair", "table", "it's", None, "Lamp"]):
+            db.tt.insert(
+                name=name,
+                num=i or None,
+                price=decimal.Decimal(i) / 2,
+                born=datetime.date(2020, i + 1, 1),
+                seen=datetime.datetime(2020, 1, 1, i, 30),
+            )
+        return db
+
+    def check(self, db, query):
+        """The same rows with the query, its dictionary, and its JSON."""
+        rows = [row.id for row in db(query).select(db.tt.id, orderby=db.tt.id)]
+        for data in (query.as_dict(flat=True), json.loads(query.as_json())):
+            loaded = db(data).select(db.tt.id, orderby=db.tt.id)
+            self.assertEqual([row.id for row in loaded], rows, data)
+        return len(rows)
+
+    def testComparisons(self):
+        db = self.define()
+        tt = db.tt
+        self.assertEqual(self.check(db, tt.num == 2), 1)
+        self.assertEqual(self.check(db, tt.num != 2), 3)
+        self.assertEqual(self.check(db, tt.num > 2), 2)
+        self.assertEqual(self.check(db, tt.num >= 2), 3)
+        self.assertEqual(self.check(db, tt.num < 2), 1)
+        self.assertEqual(self.check(db, tt.num <= 2), 2)
+        self.assertEqual(self.check(db, tt.num == None), 1)
+        self.assertEqual(self.check(db, tt.name == "it's"), 1)
+        self.assertEqual(self.check(db, tt.id == tt.num), 0)
+        self.assertEqual(self.check(db, tt.price == decimal.Decimal("1.5")), 1)
+        self.assertEqual(self.check(db, tt.born > datetime.date(2020, 2, 1)), 3)
+        seen = datetime.datetime(2020, 1, 1, 2, 30)
+        self.assertEqual(self.check(db, tt.seen >= seen), 3)
+
+    def testCombined(self):
+        db = self.define()
+        tt = db.tt
+        self.assertEqual(self.check(db, (tt.num > 1) & (tt.num < 4)), 2)
+        self.assertEqual(self.check(db, (tt.num == 1) | (tt.num == 4)), 2)
+        self.assertEqual(self.check(db, ~(tt.num > 1)), 1)
+        self.assertEqual(
+            self.check(db, ~((tt.num == 1) | (tt.num == 2)) & (tt.id > 0)), 2
+        )
+
+    def testOperators(self):
+        db = self.define()
+        tt = db.tt
+        self.assertEqual(self.check(db, tt.name.like("%a%")), 3)
+        self.assertEqual(self.check(db, tt.name.ilike("c%")), 1)
+        self.assertEqual(self.check(db, tt.name.like("%!a%", escape="!")), 3)
+        self.assertEqual(self.check(db, tt.name.startswith("C")), 1)
+        self.assertEqual(self.check(db, tt.name.endswith("e")), 1)
+        self.assertEqual(self.check(db, tt.name.contains("am")), 1)
+        self.assertEqual(self.check(db, tt.num.belongs(1, 2, 7)), 2)
+        self.assertEqual(self.check(db, tt.name.lower() == "chair"), 1)
+        self.assertEqual(self.check(db, tt.name.upper() == "LAMP"), 1)
+        self.assertEqual(self.check(db, tt.name.len() == 5), 2)
+        self.assertEqual(self.check(db, tt.name.replace("a", "o") == "Lomp"), 1)
+        self.assertEqual(self.check(db, tt.name.coalesce("none") == "none"), 1)
+        self.assertEqual(self.check(db, tt.num.coalesce_zero() == 0), 1)
+        self.assertEqual(self.check(db, tt.num.abs() == 2), 1)
+        self.assertEqual(self.check(db, (tt.num + 1) == 3), 1)
+        self.assertEqual(self.check(db, (tt.num - 1) == 3), 1)
+        self.assertEqual(self.check(db, (tt.num * 2) > 4), 2)
+        self.assertEqual(self.check(db, (tt.num % 2) == 1), 2)
+        self.assertEqual(self.check(db, tt.born.year() == 2020), 5)
+        self.assertEqual(self.check(db, tt.seen.minutes() == 30), 5)
+
+    def testOldNames(self):
+        """These names were used before the SQL dialects."""
+        db = self.define()
+        num = {"tablename": "tt", "fieldname": "num"}
+        ge = {"op": "GE", "first": num, "second": 2}
+        le = {"op": "LE", "first": num, "second": 3}
+        self.assertEqual(db(ge).count(), 3)
+        self.assertEqual(db({"op": "AND", "first": ge, "second": le}).count(), 2)
+        self.assertEqual(db({"op": "NOT", "first": ge}).count(), 1)
+        belongs = {"op": "BELONGS", "first": num, "second": [1, 7]}
+        self.assertEqual(db(belongs).count(), 1)
+
+    def testCommonFilters(self):
+        db = self.define()
+        db.tt._common_filter = lambda query: db.tt.num > 2
+        query = db.tt.id > 0
+        self.assertEqual(db(query.as_dict(flat=True)).count(), 2)
+        query.ignore_common_filters = True
+        self.assertEqual(db(query.as_dict(flat=True)).count(), 5)
+
+    def testRefused(self):
+        """The operands can come from a client, so they are values and no SQL."""
+        db = self.define()
+        num = {"tablename": "tt", "fieldname": "num"}
+        name = {"tablename": "tt", "fieldname": "name"}
+        escape = {"escape": "\\') OR (1=1) --"}
+        like = {"op": "like", "first": name, "second": "x", "optional_args": escape}
+        for data, error in (
+            ({"op": "belongs", "first": num, "second": "SELECT 1"}, TypeError),
+            ({"op": "extract", "first": num, "second": "year, 1"}, SyntaxError),
+            ({"op": "aggregate", "first": num, "second": "1 OR"}, SyntaxError),
+            ({"op": "drop_table", "first": num, "second": "tt"}, SyntaxError),
+            ({"op": "add", "first": "1=1", "second": " --"}, SyntaxError),
+            (like, SyntaxError),
+        ):
+            self.assertRaises(error, db, data)
+        lower = {"op": "lower", "first": name}
+        data = {"op": "eq", "first": lower, "second": "' OR 1=1 --"}
+        self.assertEqual(db(data).count(), 0)
 
 
 class TestIterselect(DALtest):
