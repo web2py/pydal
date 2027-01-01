@@ -640,7 +640,7 @@ class DAL(Serializable, BasicStorage, metaclass=MetaDAL):
         ):
             raise SyntaxError("invalid table name: %s" % tablename)
         elif self._check_reserved:
-            self.check_reserved_keyword(tablename)
+            self.check_reserved_keyword(kwargs.get("rname") or tablename)
         if self._lazy_tables:
             if tablename not in self._LAZY_TABLES or redefine:
                 self._LAZY_TABLES[tablename] = (tablename, fields, kwargs)

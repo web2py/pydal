@@ -3320,6 +3320,31 @@ class TestRNameFields(DALtest):
         self.assertEqual(result[0]["id2"], 1)
         self.assertEqual(result[0]["val"], 10)
 
+    def testReservedKeywordWithRName(self):
+        db = self.connect()
+        db.define_table(
+            "order",
+            Field("select", rname="my_select"),
+            rname="my_order",
+        )
+        db.order.insert(select="ok")
+        self.assertEqual(db(db.order.select == "ok").select().first().select, "ok")
+
+        with self.assertRaises(SyntaxError):
+            db.define_table("my_table", Field("col", rname="select"))
+        with self.assertRaises(SyntaxError):
+            db.define_table("my_table", Field("x"), rname="order")
+
+    def testReservedKeywordWithRNameLazy(self):
+        db = self.connect(lazy_tables=True)
+        db.define_table(
+            "order",
+            Field("select", rname="my_select"),
+            rname="my_order",
+        )
+        db.order.insert(select="lazy")
+        self.assertEqual(db(db.order).select().first().select, "lazy")
+
 
 class TestQuoting(DALtest):
     # tests for case sensitivity
