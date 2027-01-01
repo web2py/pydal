@@ -2855,7 +2855,7 @@ class Query(Serializable):
                 q = db.auth_user.id != 0
                 q.as_dict(flat=True)
                 {
-                "op": "NE",
+                "op": "ne",
                 "first":{
                     "tablename": "auth_user",
                     "fieldname": "id"
@@ -2889,7 +2889,13 @@ class Query(Serializable):
                     elif isinstance(v, SERIALIZABLE_TYPES):
                         newd[k] = v
                     elif isinstance(
-                        v, (datetime.date, datetime.time, datetime.datetime)
+                        v,
+                        (
+                            datetime.date,
+                            datetime.time,
+                            datetime.datetime,
+                            decimal.Decimal,
+                        ),
                     ):
                         newd[k] = str(v)
                 elif k == "op":
@@ -2910,6 +2916,83 @@ class Query(Serializable):
             return loop(self.__dict__)
         else:
             return self.__dict__
+
+
+# The names in ``Query.as_dict`` are the ones of the dialect methods. Before there were
+# dialects, they were in upper case, and these had other names, too.
+_OLD_OPERATOR_NAMES = {
+    "AND": "_and",
+    "OR": "_or",
+    "NOT": "_not",
+    "GE": "gte",
+    "LE": "lte",
+}
+
+_EXTRACT_METHODS = {
+    "year": "year",
+    "month": "month",
+    "day": "day",
+    "hour": "hour",
+    "minute": "minutes",
+    "second": "seconds",
+}
+
+_AGGREGATE_METHODS = {
+    "ABS": "abs",
+    "AVG": "avg",
+    "MAX": "max",
+    "MIN": "min",
+    "SUM": "sum",
+}
+
+
+def _get_escape(args):
+    """Get the ``escape`` of LIKE, which goes into the query without quoting."""
+    escape = args.get("escape")
+    if escape is not None and (len(escape) != 1 or escape == "'"):
+        raise SyntaxError("Invalid escape: %r" % escape)
+    return escape
+
+
+# How ``Set.build`` gets from the name of an operator, its operands, and its optional
+# arguments back to the query. The dictionary can come from a client, so this goes
+# through the public methods: they check the operands and set the type that is used to
+# quote them. Operators that take a piece of SQL, such as ``cast``, are left out.
+_OPERATORS = {
+    "eq": lambda first, second, args: first == second,
+    "ne": lambda first, second, args: first != second,
+    "lt": lambda first, second, args: first < second,
+    "lte": lambda first, second, args: first <= second,
+    "gt": lambda first, second, args: first > second,
+    "gte": lambda first, second, args: first >= second,
+    "like": lambda first, second, args: first.like(second, escape=_get_escape(args)),
+    "ilike": lambda first, second, args: first.ilike(second, escape=_get_escape(args)),
+    "regexp": lambda first, second, args: first.regexp(
+        second, match_parameter=args.get("match_parameter")
+    ),
+    "startswith": lambda first, second, args: first.startswith(second),
+    "endswith": lambda first, second, args: first.endswith(second),
+    "contains": lambda first, second, args: first.contains(
+        second, case_sensitive=args.get("case_sensitive", False)
+    ),
+    "belongs": lambda first, second, args: first.belongs(second),
+    "add": lambda first, second, args: first + second,
+    "sub": lambda first, second, args: first - second,
+    "mul": lambda first, second, args: first * second,
+    "div": lambda first, second, args: first / second,
+    "mod": lambda first, second, args: first % second,
+    "lower": lambda first, second, args: first.lower(),
+    "upper": lambda first, second, args: first.upper(),
+    "length": lambda first, second, args: first.len(),
+    "replace": lambda first, second, args: first.replace(*second),
+    "coalesce": lambda first, second, args: first.coalesce(*second),
+    "coalesce_zero": lambda first, second, args: first.coalesce_zero(),
+    "epoch": lambda first, second, args: first.epoch(),
+    "extract": lambda first, second, args: getattr(first, _EXTRACT_METHODS[second])(),
+    "aggregate": lambda first, second, args: getattr(
+        first, _AGGREGATE_METHODS[second]
+    )(),
+}
 
 
 class Set(Serializable):
@@ -3057,90 +3140,45 @@ class Set(Serializable):
 
     def build(self, d):
         """Experimental: see .parse()"""
-        op, first, second = (d["op"], d["first"], d.get("second", None))
-        left = right = built = None
+        op, first, second = d["op"], d["first"], d.get("second")
+        args = d.get("optional_args") or {}
+        name = _OLD_OPERATOR_NAMES.get(op, op.lower())
 
-        if op in ("AND", "OR"):
-            if not (type(first), type(second)) == (dict, dict):
+        if name in ("_and", "_or"):
+            if not (isinstance(first, dict) and isinstance(second, dict)):
                 raise SyntaxError("Invalid AND/OR query")
-            if op == "AND":
-                built = self.build(first) & self.build(second)
-            else:
-                built = self.build(first) | self.build(second)
-        elif op == "NOT":
+            first, second = self.build(first), self.build(second)
+            built = first & second if name == "_and" else first | second
+        elif name == "_not":
             if first is None:
                 raise SyntaxError("Invalid NOT query")
             built = ~self.build(first)  # pylint: disable=invalid-unary-operand-type
         else:
-            # normal operation (GT, EQ, LT, ...)
-            for k, v in {"left": first, "right": second}.items():
-                if isinstance(v, dict) and v.get("op"):
-                    v = self.build(v)
-                if isinstance(v, dict) and ("tablename" in v):
-                    v = self.db[v["tablename"]][v["fieldname"]]
-                if k == "left":
-                    left = v
-                else:
-                    right = v
-
-            if hasattr(self.db._adapter, op):
-                opm = getattr(self.db._adapter, op)
-
-            if op == "EQ":
-                built = left == right
-            elif op == "NE":
-                built = left != right
-            elif op == "GT":
-                built = left > right
-            elif op == "GE":
-                built = left >= right
-            elif op == "LT":
-                built = left < right
-            elif op == "LE":
-                built = left <= right
-            elif op in ("JOIN", "LEFT_JOIN", "RANDOM", "ALLOW_NULL"):
-                built = Expression(self.db, opm)
-            elif op in (
-                "LOWER",
-                "UPPER",
-                "EPOCH",
-                "PRIMARY_KEY",
-                "COALESCE_ZERO",
-                "RAW",
-                "INVERT",
-            ):
-                built = Expression(self.db, opm, left)
-            elif op in (
-                "COUNT",
-                "EXTRACT",
-                "AGGREGATE",
-                "SUBSTRING",
-                "REGEXP",
-                "LIKE",
-                "ILIKE",
-                "STARTSWITH",
-                "ENDSWITH",
-                "ADD",
-                "SUB",
-                "MUL",
-                "DIV",
-                "MOD",
-                "AS",
-                "ON",
-                "COMMA",
-                "NOT_NULL",
-                "COALESCE",
-                "CONTAINS",
-                "BELONGS",
-            ):
-                built = Expression(self.db, opm, left, right)
+            first, second = self._build_operand(first), self._build_operand(second)
+            if name in _OPERATORS:
+                if not isinstance(first, Expression):
+                    raise SyntaxError("Invalid %s: %r" % (op, first))
+                try:
+                    built = _OPERATORS[name](first, second, args)
+                except KeyError:
+                    raise SyntaxError("Invalid %s: %r" % (op, second))
             # expression as string
-            elif not (left or right):
+            elif not (first or second):
                 built = Expression(self.db, op)
             else:
                 raise SyntaxError("Operator not supported: %s" % op)
 
+        if isinstance(built, Query) and d.get("ignore_common_filters"):
+            built.ignore_common_filters = True
         return built
+
+    def _build_operand(self, value):
+        if isinstance(value, dict):
+            if value.get("op"):
+                return self.build(value)
+            if "tablename" in value:
+                return self.db[value["tablename"]][value["fieldname"]]
+        return value
 
     def isempty(self):
         return not self.select(limitby=(0, 1), orderby_on_limitby=False)
