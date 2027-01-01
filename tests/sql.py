@@ -2377,6 +2377,98 @@ class TestImportExportUuidFields(DALtest):
         )
 
 
+class TestImportExportIdGaps(DALtest):
+    def _define_tables(self, db, with_uuid=False):
+        fields = [Field("name")]
+        if with_uuid:
+            fields.append(Field("uuid"))
+        db.define_table("person", *fields)
+        db.define_table("pet", Field("friend", db.person))
+
+    def _populate_with_gap(self, db, with_uuid=False):
+        row1 = {"name": "a", "uuid": "u1"} if with_uuid else {"name": "a"}
+        row2 = {"name": "b", "uuid": "u2"} if with_uuid else {"name": "b"}
+        row3 = {"name": "c", "uuid": "u3"} if with_uuid else {"name": "c"}
+        id1 = db.person.insert(**row1)
+        id2 = db.person.insert(**row2)
+        id3 = db.person.insert(**row3)
+        db(db.person.id == id2).delete()
+        db.pet.insert(friend=id1)
+        db.pet.insert(friend=id3)
+        db.commit()
+        return id1, id3
+
+    def _reset_tables(self, db, with_uuid=False):
+        db.pet.drop()
+        db.person.drop()
+        self._define_tables(db, with_uuid=with_uuid)
+
+    def test_per_table_import_preserves_id_gaps(self):
+        db = self.connect()
+        self._define_tables(db)
+        id1, id3 = self._populate_with_gap(db)
+        person_csv, pet_csv = StringIO(), StringIO()
+        db(db.person).select().export_to_csv_file(person_csv)
+        db(db.pet).select().export_to_csv_file(pet_csv)
+
+        self._reset_tables(db)
+        db.person.import_from_csv_file(StringIO(person_csv.getvalue()))
+        db.pet.import_from_csv_file(StringIO(pet_csv.getvalue()))
+        assert [r.id for r in db(db.person).select(orderby=db.person.id)] == [id1, id3]
+        assert db(db.person.id == db.pet.friend).count() == 2
+
+    def test_db_import_with_unique_field_preserves_id_gaps(self):
+        db = self.connect()
+        self._define_tables(db, with_uuid=True)
+        id1, id3 = self._populate_with_gap(db, with_uuid=True)
+        stream = StringIO()
+        db.export_to_csv_file(stream)
+
+        self._reset_tables(db, with_uuid=True)
+        db.import_from_csv_file(StringIO(stream.getvalue()))
+        assert [r.id for r in db(db.person).select(orderby=db.person.id)] == [id1, id3]
+        assert db(db.person.id == db.pet.friend).count() == 2
+
+    def test_db_import_with_validate_preserves_id_gaps(self):
+        db = self.connect()
+        self._define_tables(db)
+        id1, id3 = self._populate_with_gap(db)
+        stream = StringIO()
+        db.export_to_csv_file(stream)
+
+        self._reset_tables(db)
+        db.import_from_csv_file(StringIO(stream.getvalue()), validate=True)
+        assert [r.id for r in db(db.person).select(orderby=db.person.id)] == [id1, id3]
+        assert db(db.person.id == db.pet.friend).count() == 2
+
+    def test_import_with_id_map_and_validate_maps_ids(self):
+        db = self.connect()
+        self._define_tables(db)
+        db.person.insert(name="other")
+        id_map = {}
+        for table, data in (
+            (db.person, "id,name\n11,a\n13,c\n"),
+            (db.pet, "id,friend\n1,11\n2,13\n"),
+        ):
+            table.import_from_csv_file(StringIO(data), id_map=id_map, validate=True)
+        people = {r.name: r.id for r in db(db.person).select()}
+        assert id_map["person"] == {11: people["a"], 13: people["c"]}
+        friends = [r.friend for r in db(db.pet).select(orderby=db.pet.id)]
+        assert friends == [people["a"], people["c"]]
+
+    def test_import_with_unique_as_first_column(self):
+        db = self.connect()
+        self._define_tables(db, with_uuid=True)
+        existing_id = db.person.insert(name="old", uuid="u1")
+        db.commit()
+        csv_data = "uuid,id,name\nu1,%s,new\n" % existing_id
+        db.person.import_from_csv_file(StringIO(csv_data))
+        rows = db(db.person).select()
+        assert len(rows) == 1
+        assert rows[0].id == existing_id
+        assert rows[0].name == "new"
+
+
 class TestDALDictImportExport(unittest.TestCase):
     def testRun(self):
         db = DAL(DEFAULT_URI, check_reserved=["all"])
