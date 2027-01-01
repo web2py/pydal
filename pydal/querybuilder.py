@@ -345,8 +345,13 @@ class QueryBuilder:
                 stack.append(query)
 
             # Trailing ``and``/``or`` connects the next predicate.
+            remaining = text.strip()
             token, text = next(text, self.re_token, ignore=True)
             if not token:
+                if remaining:
+                    raise QueryParseError(
+                        f"Unable to parse {remaining}, expected and/or"
+                    )
                 break
             elif token in self.tokens_and_or and text:
                 stack.append(self.tokens_and_or[token])
