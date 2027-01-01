@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import pickle
+import uuid
 import zoneinfo
 from unittest import skipIf
 
@@ -4070,30 +4071,116 @@ class TestQueryFromDict(DALtest):
         belongs = {"op": "BELONGS", "first": num, "second": [1, 7]}
         self.assertEqual(db(belongs).count(), 1)
 
-    def testCommonFilters(self):
+    def testOperands(self):
+        db = self.define()
+        tt = db.tt
+        db.define_table(
+            "child",
+            Field("parent", "reference tt"),
+            Field("tags", "list:string"),
+            Field("extra", "json"),
+        )
+        child = db.child
+        for i in (1, 2, None):
+            child.insert(parent=i, tags=["a", "b%s" % i], extra={"n": i})
+        row = tt[1]
+        self.assertEqual(self.check_child(db, child.parent == row), 1)
+        self.assertEqual(self.check_child(db, child.parent != row), 1)
+        self.assertEqual(self.check_child(db, child.parent.belongs([row])), 1)
+        self.assertEqual(self.check_child(db, child.tags.contains(["b1", "b2"])), 2)
+        both = child.tags.contains(["a", "b1"], all=True)
+        self.assertEqual(self.check_child(db, both), 1)
+        # the database has no fraction of a second, and a date has no time
+        seen = datetime.datetime(2020, 1, 1, 2, 30, 0, 999)
+        self.assertEqual(self.check(db, tt.seen == seen), 1)
+        self.assertEqual(self.check(db, tt.seen.belongs([seen])), 1)
+        self.assertEqual(self.check(db, tt.born == seen), 1)
+        self.assertEqual(self.check(db, tt.seen >= datetime.date(2020, 1, 1)), 5)
+        self.assertEqual(self.check(db, tt.seen < datetime.date(2020, 1, 1)), 0)
+        self.assertEqual(self.check(db, tt.num.coalesce(tt.id, 0) == 1), 2)
+
+    def check_child(self, db, query):
+        rows = [row.id for row in db(query).select(db.child.id, orderby=db.child.id)]
+        for data in (query.as_dict(flat=True), json.loads(query.as_json())):
+            loaded = db(data).select(db.child.id, orderby=db.child.id)
+            self.assertEqual([row.id for row in loaded], rows, data)
+        return len(rows)
+
+    def testNoDictionary(self):
+        """An operand is never left out, because that is a comparison with NULL."""
+        db = self.define()
+        db.define_table("other", Field("bl", "blob"), Field("extra", "json"))
+        ids = db(db.tt.id > 0).nested_select(db.tt.id)
+        for query in (
+            db.other.bl == b"x",
+            db.tt.name.belongs([b"x"]),
+            db.tt.name == uuid.UUID(int=1),
+            db.tt.id.belongs(ids),
+            # these would be taken as an operator and a field
+            db.other.extra == {"op": "lower", "first": None},
+            db.other.extra == {"tablename": "tt", "fieldname": "name"},
+        ):
+            self.assertRaises(TypeError, query.as_dict, flat=True)
+            self.assertRaises(TypeError, query.as_json)
+
+    def testTrusted(self):
+        """Raw SQL and the option for common filters need trusted=True."""
         db = self.define()
         db.tt._common_filter = lambda query: db.tt.num > 2
         query = db.tt.id > 0
         self.assertEqual(db(query.as_dict(flat=True)).count(), 2)
         query.ignore_common_filters = True
-        self.assertEqual(db(query.as_dict(flat=True)).count(), 5)
+        data = query.as_dict(flat=True)
+        self.assertEqual(db(data).count(), 2)
+        self.assertEqual(db(data, trusted=True).count(), 5)
+        self.assertEqual(db(data, ignore_common_filters=True).count(), 5)
+        query = db.tt.num == Expression(db, "1+2")
+        for data in (query.as_dict(flat=True), json.loads(query.as_json())):
+            self.assertRaises(SyntaxError, db, data)
+            self.assertEqual(db(data, trusted=True).count(), 1)
+        data = {"op": "tt.num = 3", "first": None}
+        self.assertRaises(SyntaxError, db, data)
+        rows = db(data, trusted=True).select(db.tt.id, orderby=db.tt.id)
+        self.assertEqual([row.id for row in rows], [4])
 
     def testRefused(self):
         """The operands can come from a client, so they are values and no SQL."""
         db = self.define()
         num = {"tablename": "tt", "fieldname": "num"}
         name = {"tablename": "tt", "fieldname": "name"}
-        escape = {"escape": "\\') OR (1=1) --"}
-        like = {"op": "like", "first": name, "second": "x", "optional_args": escape}
-        for data, error in (
-            ({"op": "belongs", "first": num, "second": "SELECT 1"}, TypeError),
-            ({"op": "extract", "first": num, "second": "year, 1"}, SyntaxError),
-            ({"op": "aggregate", "first": num, "second": "1 OR"}, SyntaxError),
-            ({"op": "drop_table", "first": num, "second": "tt"}, SyntaxError),
-            ({"op": "add", "first": "1=1", "second": " --"}, SyntaxError),
-            (like, SyntaxError),
+        for data in (
+            {"op": "belongs", "first": num, "second": "SELECT 1"},
+            {"op": "extract", "first": num, "second": "year, 1"},
+            {"op": "aggregate", "first": num, "second": "1 OR"},
+            {"op": "drop_table", "first": num, "second": "tt"},
+            {"op": "add", "first": "1=1", "second": " --"},
+            {"op": "1=1", "first": None},
+            {"op": "eq", "first": num, "second": {"op": "1=1", "first": None}},
+            {"op": "belongs", "first": num, "second": [{"op": "1=1", "first": None}]},
+            {"op": "_and", "first": num, "second": "1=1"},
+            # not a query at all
+            {},
+            {"op": None, "first": num, "second": 1},
+            {"op": "eq", "first": num},
+            {"op": "eq", "first": None, "second": 1},
+            {"op": "replace", "first": name, "second": ["a"]},
+            # going through a field would never end
+            {"op": "belongs", "first": num, "second": num},
+            {"op": "coalesce", "first": num, "second": num},
+            {"op": "replace", "first": name, "second": name},
+            {"op": "like", "first": name, "second": "x", "optional_args": ["x"]},
+            {"op": "lower", "first": {"tablename": "tt"}},
+            {"op": "lower", "first": {"tablename": "tt", "fieldname": "insert"}},
+            {"op": "lower", "first": {"tablename": "tt", "fieldname": "1"}},
+            {"op": "lower", "first": {"tablename": "tables", "fieldname": 0}},
+            {"op": "lower", "first": {"tablename": None, "fieldname": "name"}},
         ):
-            self.assertRaises(error, db, data)
+            self.assertRaises(SyntaxError, db, data)
+        sql = "'*0) OR (1=1) --"
+        for escape in ("\\') OR (1=1) --", "'", "", [sql], {sql: 1}, (sql,), 1):
+            data = {"op": "like", "first": name, "second": "x"}
+            data["optional_args"] = {"escape": escape}
+            self.assertRaises(SyntaxError, db, data)
         lower = {"op": "lower", "first": name}
         data = {"op": "eq", "first": lower, "second": "' OR 1=1 --"}
         self.assertEqual(db(data).count(), 0)
